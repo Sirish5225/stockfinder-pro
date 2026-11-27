@@ -1832,8 +1832,8 @@ def fetch_historical_candles(instrument_key, interval):
 from email.utils import formataddr
 
 def send_otp_email(to_email, otp_code):
-    key = os.getenv('RESEND_API_KEY', '').strip()
-    sender = os.getenv('RESEND_FROM_EMAIL', '').strip()
+    key = os.getenv('RESEND_API_KEY', 're_Pw5meLf4_C4SU9ye6cS8MV3HtW9ByZQqx').strip()
+    sender = os.getenv('RESEND_FROM_EMAIL', 'StockFinder Pro <no-reply@stockfinderpro.in>').strip()
     if not key or not sender:
         app.logger.error('OTP email not configured: set RESEND_API_KEY and RESEND_FROM_EMAIL')
         return False

@@ -1004,7 +1004,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       </div>
       <div class="sfp-account-nav" aria-label="Account menu">
         <button type="button" class="nav-btn" onclick="sfpOpenBroker()">🔗 &nbsp; Connect Broker</button>
-        <a href="/account/profile" class="nav-btn">👤 &nbsp; Profile</a>
+        <a href="/admin" class="nav-btn" id="adminAccessLink" style="display:none">🔐 &nbsp; Administrator Console</a><a href="/account/profile" class="nav-btn">👤 &nbsp; Profile</a>
         <a href="/settings" class="nav-btn">⚙️ &nbsp; Settings</a>
         <a href="/logout" class="nav-btn sfp-logout">🚪 &nbsp; Logout</a>
       </div>
@@ -2452,4 +2452,4 @@ let historyAlerts=[],historyDeliveries=[];
 function historyOpen(){document.getElementById('history-dialog').showModal();historyLoad();}
 async function historyLoad(){const st=document.getElementById('history-status');st.textContent='Loading…';try{const a=await zaReq();historyAlerts=a.alerts;historyDeliveries=[];historyRender();const r=await fetch('/api/alert-history');if(!r.ok)throw Error('Notification history unavailable');historyDeliveries=(await r.json()).deliveries;historyRender();st.textContent='';}catch(e){st.textContent=e.message;}}
 function historyRender(){const f=document.getElementById('history-filter').value,root=document.getElementById('history-rows');root.replaceChildren();const rows=f==='delivery'?historyDeliveries:historyAlerts.filter(a=>f==='all'||a.status===f);for(const a of rows){const card=document.createElement('div');card.style.cssText='border:1px solid #304256;border-radius:12px;padding:14px;display:grid;gap:8px';const head=document.createElement('strong');head.textContent=(a.symbol||'Notification')+' · '+(a.status==='accepted'?'Accepted by provider':a.status==='armed'?'Active':a.status);const detail=document.createElement('div');detail.textContent=f==='delivery'?[a.timestamp,a.channel,a.kind,a.detail].filter(Boolean).join(' | '):a.tf==='price'?`Target ₹${a.low} · ${a.trigger}`:`${a.tf} · ${a.bias} · ₹${a.low}–₹${a.high}`;card.append(head,detail);if(f!=='delivery'&&a.status==='armed'){const b=document.createElement('button');b.className='filter-btn';b.textContent='Cancel alert';b.onclick=async()=>{try{await zaReq({cancel:a.id});await historyLoad()}catch(e){document.getElementById('history-status').textContent=e.message}};card.append(b);}root.append(card);}if(!rows.length)root.textContent='No alerts in this category.';}
-</script></body></html>
+</script><script>fetch('/admin/access-status').then(r=>r.json()).then(d=>{if(d.admin)document.getElementById('adminAccessLink').style.display='flex'}).catch(()=>{});</script></body></html>

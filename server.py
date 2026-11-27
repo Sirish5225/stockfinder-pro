@@ -2539,8 +2539,8 @@ def restrict_render_private_access():
     user = current_user()
     if user and user.email.strip().lower() in RENDER_PRIVATE_EMAILS:
         return None
-    if request.path == '/' and request.method in ('GET', 'HEAD') and not user:
-        return redirect(url_for('login_page'))
+    if request.path == '/' and request.method in ('GET', 'HEAD'):
+    return None
     if request.path == '/login':
         if request.method == 'GET':
             return None

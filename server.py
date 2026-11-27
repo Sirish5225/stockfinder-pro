@@ -15,6 +15,7 @@ import gzip
 import urllib.request
 import urllib.parse
 import random
+import math
 import threading
 import concurrent.futures
 from collections import defaultdict
@@ -191,6 +192,129 @@ def add_months(start, months):
     day = min(start.day, calendar.monthrange(year, month)[1])
     return start.replace(year=year, month=month, day=day)
 
+
+# WhatsApp alerts: official Cloud API, explicit opt-in, persistent deduplication.
+class WhatsAppPreference(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    phone = db.Column(db.String(20), nullable=False)
+    enabled = db.Column(db.Boolean, default=False, nullable=False)
+    kinds = db.Column(db.Text, default='[]', nullable=False)
+    symbols = db.Column(db.Text, default='', nullable=False)
+    sectors = db.Column(db.Text, default='', nullable=False)
+    consent_at = db.Column(db.DateTime)
+
+class WhatsAppDelivery(db.Model):
+    key = db.Column(db.String(64), primary_key=True)
+    user_id = db.Column(db.Integer, nullable=False, index=True)
+    day = db.Column(db.String(10), nullable=False)
+    status = db.Column(db.String(20), nullable=False)
+
+WA_KINDS = ['OPEN=LOW','OPEN=HIGH','Long Buildup','Short Buildup','Short Covering','Long Unwinding','Pullback 5M','Pullback 15M']
+WA_LOCK = threading.Lock()
+
+def wa_configured():
+    return all(os.getenv(k) for k in ('WA_TOKEN','WA_PHONE_ID','WA_TEMPLATE','WA_GRAPH_VERSION'))
+
+def wa_send(phone, kind, symbol, detail):
+    if phone.startswith("T"):
+        link=db.session.get(TelegramLink,int(phone[1:]))
+        return bool(link and link.chat_id and tg_ready() and tg_api("sendMessage",{"chat_id":link.chat_id,"text":f"🔔 STOCKFINDER PRO\n{kind}\nStock: {symbol}\n"+detail.replace(" | ","\n")+"\nFor informational purposes only."}))
+    if not wa_configured(): return False
+    try:
+        r = requests.post('https://graph.facebook.com/'+os.environ['WA_GRAPH_VERSION']+'/'+os.environ['WA_PHONE_ID']+'/messages', headers={'Authorization':'Bearer '+os.environ['WA_TOKEN']}, json={'messaging_product':'whatsapp','to':phone,'type':'template','template':{'name':os.environ['WA_TEMPLATE'],'language':{'code':os.getenv('WA_LANGUAGE','en_US')},'components':[{'type':'body','parameters':[{'type':'text','text':str(v)} for v in (kind,symbol,detail)]}]}}, timeout=12)
+        return r.ok and bool(r.json().get('messages'))
+    except Exception:
+        return False
+
+@app.route('/api/whatsapp-alerts', methods=['GET','POST'])
+def wa_settings():
+    u=current_user()
+    if not u: return jsonify(message='Login required'),401
+    pref=db.session.get(WhatsAppPreference,u.id)
+    if request.method=='POST':
+        if request.headers.get('X-SFP-Alert')!='1' or not request.is_json: return jsonify(message='Invalid request'),400
+        d=request.get_json(silent=True) or {}
+        if not isinstance(d,dict): return jsonify(message='Invalid settings'),400
+        phone=re.sub(r'[ +()-]','',str(d.get('phone','')))
+        kinds=d.get('kinds',[])
+        enabled=d.get('enabled') is True
+        if not re.fullmatch(r'[1-9][0-9]{9,14}',phone) or not isinstance(kinds,list) or any(k not in WA_KINDS for k in kinds): return jsonify(message='Enter valid international number and alert types'),400
+        if enabled and (d.get('consent') is not True or not kinds): return jsonify(message='Consent and alert selection required'),400
+        if not pref: pref=WhatsAppPreference(user_id=u.id,phone=phone); db.session.add(pref)
+        pref.phone=phone; pref.enabled=enabled; pref.kinds=json.dumps(kinds); pref.symbols=str(d.get('symbols',''))[:1000].upper(); pref.sectors=str(d.get('sectors',''))[:1000].upper(); pref.consent_at=datetime.utcnow() if enabled else None
+        db.session.commit()
+    return jsonify(phone=pref.phone if pref else '',enabled=pref.enabled if pref else False,kinds=json.loads(pref.kinds) if pref else [],symbols=pref.symbols if pref else '',sectors=pref.sectors if pref else '',configured=wa_configured(),worker=os.getenv('WA_WORKER')=='1')
+
+def wa_eligible(u):
+    sub=Subscription.query.filter_by(user_id=u.id).first()
+    return is_admin(u) or bool(sub and sub.expires_at>datetime.utcnow())
+
+def wa_deliver(pref, kind, symbol, detail, event):
+    day=datetime.now(pytz.timezone('Asia/Kolkata')).date().isoformat()
+    key=hashlib.sha256(f'{pref.user_id}:{day}:{kind}:{symbol}:{event}'.encode()).hexdigest()
+    with WA_LOCK:
+        if db.session.get(WhatsAppDelivery,key): return False
+        if WhatsAppDelivery.query.filter_by(user_id=pref.user_id,day=day).count()>=20: return False
+        db.session.add(WhatsAppDelivery(key=key,user_id=pref.user_id,day=day,status='pending'))
+        db.session.add(AlertHistoryDetail(key=key,symbol=symbol,kind=kind,detail=detail,channel='Telegram' if str(pref.phone).startswith('tg:') else 'WhatsApp',timestamp=datetime.now(pytz.timezone('Asia/Kolkata')).isoformat()))
+        try: db.session.commit()
+        except Exception: db.session.rollback(); return False
+        ok=wa_send(pref.phone,kind,symbol,detail)
+        db.session.get(WhatsAppDelivery,key).status='accepted' if ok else 'failed'
+        db.session.commit()
+        return ok
+
+@app.route('/api/whatsapp-alerts/test',methods=['POST'])
+def wa_test():
+    if request.headers.get('X-SFP-Alert')!='1' or not request.is_json: return jsonify(message='Invalid request'),400
+    u=current_user(); pref=db.session.get(WhatsAppPreference,u.id) if u else None
+    if not pref or not pref.enabled or not wa_eligible(u): return jsonify(message='Save enabled settings and consent first'),400
+    if not wa_configured(): return jsonify(message='Meta API not configured'),503
+    ok=wa_deliver(pref,'Test alert','StockFinder Pro','Connection test','test')
+    return jsonify(message='Accepted by Meta (delivery not verified)' if ok else 'Not sent: API failure, daily limit or test already attempted today'),200 if ok else 409
+
+def wa_dispatch(rows, kind=None):
+    with app.app_context():
+        for pref in WhatsAppPreference.query.filter_by(enabled=True).all():
+            u=db.session.get(User,pref.user_id)
+            if not u or not wa_eligible(u): continue
+            kinds=json.loads(pref.kinds); symbols={x.strip() for x in pref.symbols.split(',') if x.strip()}; sectors={x.strip() for x in pref.sectors.split(',') if x.strip()}
+            for row in rows:
+                sym=row.get('symbol',''); sec=row.get('sector','')
+                if not sym or (symbols and sym.upper() not in symbols) or (sectors and sec.upper() not in sectors): continue
+                if kind and row.get('state')!='TRIGGERED': continue
+                tags=[kind] if kind else [row.get('candleTag'),row.get('buildup') if row.get('oiVerified') else None]
+                for tag in tags:
+                    if tag in kinds:
+                        wa_deliver(pref,tag,sym,f"{sec}; {row.get('direction','')} {row.get('time','')}".strip(),row.get('time','daily') if kind else 'daily')
+
+def wa_loop():
+    last_pb={}
+    while True:
+        try:
+            now=datetime.now(pytz.timezone('Asia/Kolkata'))
+            if wa_configured() and now.weekday()<5 and (9,20)<= (now.hour,now.minute)<(15,30):
+                with app.app_context():
+                    prefs=[p for p in WhatsAppPreference.query.filter_by(enabled=True).all() if (u:=db.session.get(User,p.user_id)) and wa_eligible(u)]
+                    kinds={k for p in prefs for k in json.loads(p.kinds)}
+                if kinds.intersection(WA_KINDS[:6]):
+                    rows=fetch_live_upstox_quotes('FO')
+                    if isinstance(rows,list): wa_dispatch(rows)
+                for tf in (5,15):
+                    kind=f'Pullback {tf}M'; key=str(tf)
+                    if kind not in kinds: continue
+                    with PULLBACK_LOCK:
+                        job=PULLBACK_JOBS.get(key)
+                        if job and job['done'] and job['updated']!=last_pb.get(key):
+                            rows=list(job['data']); last_pb[key]=job['updated']
+                        else: rows=[]
+                        if not job or (job['done'] and time.time()-job['updated']>tf*60):
+                            PULLBACK_JOBS[key]={'data':[],'completed':0,'total':0,'stage':'Starting scan','done':False,'updated':time.time(),'message':None,'diagnostics':{}}
+                            threading.Thread(target=_pb_worker,args=(tf,),daemon=True).start()
+                    if rows: wa_dispatch(rows,kind)
+        except Exception as exc: app.logger.warning('WhatsApp worker: %s',type(exc).__name__)
+        time.sleep(60)
+
 # Explicit Application Context with Guaranteed Table Creation
 with app.app_context():
     try:
@@ -254,7 +378,7 @@ TARGET_FO_SYMBOLS = {
     "ASHOKLEY": "Nifty Auto", "BAJAJ AUTO": "Nifty Auto", "BALKRISIND": "Nifty Auto", "BOSCHLTD": "Nifty Auto",
     "EICHERMOT": "Nifty Auto", "FORCEMOT": "Nifty Auto", "HEROMOTOCO": "Nifty Auto", "HYUNDAI": "Nifty Auto",
     "M&M": "Nifty Auto", "MARUTI": "Nifty Auto", "MOTHERSON": "Nifty Auto", "SONACOMS": "Nifty Auto",
-    "TATAMOTORS": "Nifty Auto", "TMPVL": "Nifty Auto", "TIINDIA": "Nifty Auto", "TVSMOTOR": "Nifty Auto",
+    "TATAMOTORS": "Nifty Auto", "TMPV": "Nifty Auto", "TMCV": "Nifty Auto", "TMPVL": "Nifty Auto", "TIINDIA": "Nifty Auto", "TVSMOTOR": "Nifty Auto",
     "UNOMINDA": "Nifty Auto",
     "ALKEM": "Nifty Pharma", "PPLPHARMA": "Nifty Pharma", "APOLLOHOSP": "Nifty Pharma", "AUROPHARMA": "Nifty Pharma", "BIOCON": "Nifty Pharma",
     "CIPLA": "Nifty Pharma", "DIVISLAB": "Nifty Pharma", "DRREDDY": "Nifty Pharma", "FORTIS": "Nifty Pharma",
@@ -303,33 +427,201 @@ TARGET_FO_SYMBOLS = {
 }
 
 ALL_NSE_EQ_MAP = {}
+FO_SECTOR_HINTS = TARGET_FO_SYMBOLS.copy()
+
+FO_SECTOR_HINTS.update({
+    'ACUTAAS':'Cement & Chem','ANANDRATHI':'Fin Service','APARINDS':'Cap Goods & Def',
+    'ASIANPAINT':'Cement & Chem','ATHERENERG':'Nifty Auto','ATHER':'Nifty Auto','BAJAJ-AUTO':'Nifty Auto',
+    'COROMANDEL':'Cement & Chem','CUB':'Nifty Bank','DATAPATTNS':'Cap Goods & Def',
+    'ENRIN':'Nifty Energy','GMRAIRPORT':'Realty & Infra','GVT&D':'Nifty Energy',
+    'ICICILIFE':'Fin Service','KARURVYSYA':'Nifty Bank','NAVINFLUOR':'Cement & Chem',
+    'SYRMA':'Cap Goods & Def','TATAELXSI':'Nifty IT','UJJIVANSFB':'Nifty Bank','VMM':'Nifty FMCG',
+    'FORCEMOTORS':'Nifty Auto','ICICIPRULI':'Fin Service','INDHOTEL':'Nifty FMCG',
+    'PAGEIND':'Nifty FMCG','SAGILITY':'Nifty IT','NAUKRI':'Nifty IT','ETERNAL':'Nifty FMCG',
+})
+FO_INDUSTRY_GROUPS = {
+    'information technology':'Nifty IT','healthcare':'Nifty Pharma','capital goods':'Cap Goods & Def',
+    'chemicals':'Cement & Chem','automobile and auto components':'Nifty Auto',
+    'financial services':'Fin Service','consumer services':'Nifty FMCG','consumer durables':'Cap Goods & Def',
+    'services':'Telecom & Logistics','fast moving consumer goods':'Nifty FMCG','metals & mining':'Nifty Metal',
+    'oil gas & consumable fuels':'Nifty Energy','power':'Nifty Energy','realty':'Realty & Infra',
+    'construction':'Realty & Infra','construction materials':'Cement & Chem','telecommunication':'Telecom & Logistics',
+    'textiles':'Nifty FMCG','media entertainment & publication':'Telecom & Logistics','diversified':'Cap Goods & Def',
+}
+FO_SECTOR_GROUPS = frozenset(FO_SECTOR_HINTS.values())
+
+def normalize_fo_sector(symbol, industry=None):
+    symbol = str(symbol).strip().upper()
+    if symbol in FO_SECTOR_HINTS: return FO_SECTOR_HINTS[symbol]
+    key = str(industry or '').strip().casefold()
+    for group in FO_SECTOR_GROUPS:
+        if key == group.casefold(): return group
+    if key in FO_INDUSTRY_GROUPS: return FO_INDUSTRY_GROUPS[key]
+    raise ValueError(f'F&O sector mapping required for {symbol}: {industry!r}')
+
+FO_SYNC_LOCK = threading.RLock()
+FO_SYNC_STATUS = {"source": "legacy fallback", "last_success": None, "error": None}
+FO_SYNC_DAY = None
+FO_SYNC_RETRY = 0
+FO_SNAPSHOT = os.path.join(basedir, 'fo_universe_snapshot.json')
+
 
 def load_all_upstox_instruments():
+    """Load NSE cash symbols without assuming Upstox labels equities as EQ.
+
+    The master may call ordinary shares EQUITY or use a series field instead.
+    Reject recognizable debt/fund instruments, but never silently discard the
+    entire cash market because an optional classification differs.
+    """
     global ALL_NSE_EQ_MAP
-    if ALL_NSE_EQ_MAP: return ALL_NSE_EQ_MAP
+    if ALL_NSE_EQ_MAP:
+        return ALL_NSE_EQ_MAP
     url = "https://assets.upstox.com/market-quote/instruments/exchange/complete.csv.gz"
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=15) as response:
-            with gzip.open(response, 'rt', encoding='utf-8') as f:
-                reader = csv.reader(f)
-                next(reader, None)
+        with urllib.request.urlopen(req, timeout=20) as response:
+            with gzip.open(response, 'rt', encoding='utf-8-sig', newline='') as f:
+                reader = csv.DictReader(f)
+                fields = {str(k).strip().lower(): k for k in (reader.fieldnames or []) if k}
+                if not {'instrument_key', 'tradingsymbol'}.issubset(fields):
+                    raise ValueError('Instrument master missing instrument_key/tradingsymbol columns')
+                accepted = {}
+                rejected = 0
                 for row in reader:
-                    if len(row) < 4: continue
-                    inst_key, symbol, name = row[0].strip(), row[2].strip(), row[3].strip()
-                    if inst_key.startswith("NSE_EQ|") and symbol not in ALL_NSE_EQ_MAP:
-                        ALL_NSE_EQ_MAP[symbol] = {"inst_key": inst_key, "name": name}
-    except Exception as e:
-        print("Error loading Upstox instruments:", e)
+                    def field(name):
+                        return str(row.get(fields[name]) or '').strip() if name in fields else ''
+                    key = field('instrument_key')
+                    symbol = field('tradingsymbol').upper()
+                    name = field('name') or symbol
+                    kind = field('instrument_type').upper()
+                    segment = field('segment').upper()
+                    series = field('series').upper()
+                    if not key.startswith('NSE_EQ|') or not symbol:
+                        continue
+                    if segment and segment not in ('NSE_EQ', 'NSE_CASH', 'NSE'):
+                        continue
+                    # Exclude debt and non-share instruments using affirmative
+                    # evidence, not an unverified EQ-only classification.
+                    if kind in {'BOND', 'DEBT', 'DEB', 'NCD', 'ETF', 'MF', 'FUND', 'REIT', 'INVIT', 'PREF', 'WARRANT', 'RIGHTS'}:
+                        rejected += 1; continue
+                    if series in {'N0', 'N1', 'N2', 'N3', 'N4', 'N5', 'N6', 'N7', 'N8', 'N9', 'GS', 'GB', 'SG', 'MF'}:
+                        rejected += 1; continue
+                    if re.match(r'^\d{3,}[A-Z]{1,5}\d{1,}$', symbol):
+                        rejected += 1; continue
+                    if re.search(r'\b(?:DEBENTURE|DEBENTURES|NON.CONVERTIBLE|BOND|BONDS|TREASURY BILL|GOVERNMENT SECURITY|PREFERENCE SHARE|EXCHANGE TRADED FUND)\b', name, re.I):
+                        rejected += 1; continue
+                    accepted.setdefault(symbol, {'inst_key': key, 'name': name})
+                if not accepted:
+                    raise ValueError('No NSE cash-market symbols found in instrument master')
+                ALL_NSE_EQ_MAP = accepted
+                app.logger.info('Loaded %s NSE cash-market symbols (excluded %s identifiable non-equities)', len(accepted), rejected)
+    except Exception as exc:
+        app.logger.warning('NSE instrument load failed: %s', exc)
     return ALL_NSE_EQ_MAP
 
+def _download_fo_universe():
+    # NSE's published derivatives lot-size file includes index rows; only
+    # symbols with an NSE cash instrument are eligible for this stock scanner.
+    headers = {'User-Agent': 'Mozilla/5.0', 'Accept': 'text/csv',
+               'Referer': 'https://www.nseindia.com/'}
+    response = HTTP_SESSION.get('https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv', headers=headers, timeout=15)
+    response.raise_for_status()
+    reader = csv.DictReader(io.StringIO(response.text.lstrip('\ufeff')))
+    fields = {str(k).strip().upper(): k for k in (reader.fieldnames or []) if k}
+    if 'SYMBOL' not in fields:
+        raise ValueError('NSE F&O CSV missing SYMBOL column')
+    symbols = {str(row.get(fields['SYMBOL']) or '').strip().upper() for row in reader}
+    symbols.discard('')
+    # Refresh the cash master without losing the previous map on failure.
+    global ALL_NSE_EQ_MAP
+    old_map = ALL_NSE_EQ_MAP
+    ALL_NSE_EQ_MAP = {}
+    try:
+        inst_map = load_all_upstox_instruments()
+        if not inst_map:
+            raise ValueError('Upstox cash master unavailable')
+    except Exception:
+        ALL_NSE_EQ_MAP = old_map
+        raise
+    matched = symbols.intersection(inst_map)
+    if len(matched) < 150 or len(matched) < 0.90 * len(symbols):
+        raise ValueError('Incomplete NSE/Upstox mapping')
+    sector_data = get_nifty_500_data()
+    return [{'symbol': sym, 'name': inst_map[sym]['name'],
+             'sector': normalize_fo_sector(sym, sector_data.get(sym)),
+             'isin': inst_map[sym]['inst_key'], 'is_fo': True} for sym in sorted(matched)]
+
+
+def _load_fo_snapshot():
+    try:
+        with open(FO_SNAPSHOT, encoding='utf-8') as f:
+            payload = json.load(f)
+        rows = payload['rows']
+        for row in rows:
+            row['sector'] = normalize_fo_sector(row['symbol'], row.get('sector'))
+        if len(rows) >= 150 and all(r['isin'].startswith('NSE_EQ|') for r in rows):
+            FO_SYNC_STATUS.update(source='saved NSE snapshot', last_success=payload.get('last_success'))
+            return rows
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return []
+
+
+def refresh_fo_universe():
+    global FO_SYNC_DAY, FO_SYNC_RETRY
+    now = datetime.now(pytz.timezone('Asia/Kolkata'))
+    day = (now - timedelta(hours=8)).date().isoformat()
+    with FO_SYNC_LOCK:
+        if FO_SYNC_DAY == day or time.time() < FO_SYNC_RETRY:
+            return
+        FO_SYNC_RETRY = time.time() + 300
+        try:
+            rows = _download_fo_universe()
+            previous = set(TARGET_FO_SYMBOLS)
+            current = {r['symbol'] for r in rows}
+            TARGET_FO_SYMBOLS.clear()
+            TARGET_FO_SYMBOLS.update({r['symbol']: r['sector'] for r in rows})
+            GLOBAL_MARKET_UNIVERSE[:] = rows
+            CORE_MARKET_UNIVERSE[:] = rows
+            FO_SYNC_DAY = day
+            FO_SYNC_STATUS.update(source='NSE lot-size CSV + Upstox cash master', last_success=now.isoformat(), error=None)
+            for cache in (NIFTY500_UNIVERSE_CACHE, MIDCAP_UNIVERSE_CACHE, SMALLCAP_UNIVERSE_CACHE, TOTAL_MARKET_UNIVERSE_CACHE):
+                cache.clear()
+            for entry in QUOTE_CACHE.values():
+                entry.update(data=[], last_updated=0)
+            if 'FUTURES_MAP_CACHE' in globals():
+                with FUTURES_OI_LOCK:
+                    FUTURES_MAP_CACHE.update(until=0, contracts={})
+                    FUTURES_OI_CACHE.update(until=0, values={})
+            if previous != current:
+                with ZONE_CACHE_LOCK:
+                    for entry in ZONE_CACHE.values():
+                        entry.clear(); entry['last_updated'] = {}
+            app.logger.warning('FO sync: %s stocks; added=%s removed=%s', len(rows), sorted(current-previous), sorted(previous-current))
+            try:
+                import tempfile
+                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=basedir, delete=False) as f:
+                    json.dump({'rows': rows, 'last_success': now.isoformat()}, f)
+                    temp_path = f.name
+                os.replace(temp_path, FO_SNAPSHOT)
+            except OSError as exc:
+                app.logger.warning('FO snapshot write failed: %s', type(exc).__name__)
+        except Exception as exc:
+            FO_SYNC_STATUS['error'] = str(exc)[:200]
+            app.logger.warning('FO sync failed; retaining previous universe: %s', exc)
+
+
 def load_dynamic_universe():
+    saved = _load_fo_snapshot()
+    if saved:
+        TARGET_FO_SYMBOLS.clear()
+        TARGET_FO_SYMBOLS.update({r['symbol']: r['sector'] for r in saved})
+        return saved
     inst_map = load_all_upstox_instruments()
-    universe = []
-    for symbol, sector in TARGET_FO_SYMBOLS.items():
-        if symbol in inst_map:
-            universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": sector, "isin": inst_map[symbol]["inst_key"], "is_fo": True})
-    return universe if universe else [{"symbol": "NIFTY", "name": "Fallback", "sector": "Error", "isin": "NSE_INDEX|Nifty 50", "is_fo": False}]
+    return [{'symbol': sym, 'name': inst_map[sym]['name'], 'sector': normalize_fo_sector(sym, sector),
+             'isin': inst_map[sym]['inst_key'], 'is_fo': True}
+            for sym, sector in TARGET_FO_SYMBOLS.items() if sym in inst_map]
+
 
 GLOBAL_MARKET_UNIVERSE = load_dynamic_universe()
 CORE_MARKET_UNIVERSE = GLOBAL_MARKET_UNIVERSE.copy()
@@ -417,7 +709,7 @@ def load_midcap_universe():
         for symbol, nse_sector in data.items():
             if symbol in inst_map and symbol not in seen:
                 seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": nse_sector or "Midcap", "isin": inst_map[symbol]["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
+                universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": TARGET_FO_SYMBOLS.get(symbol) or nse_sector or "Midcap", "isin": inst_map[symbol]["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
     if not universe:
         for symbol, inst in inst_map.items():
             if symbol not in TARGET_FO_SYMBOLS and symbol not in seen:
@@ -437,7 +729,7 @@ def load_smallcap_universe():
         for symbol, nse_sector in data.items():
             if symbol in inst_map and symbol not in seen:
                 seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": nse_sector or "Smallcap", "isin": inst_map[symbol]["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
+                universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": TARGET_FO_SYMBOLS.get(symbol) or nse_sector or "Smallcap", "isin": inst_map[symbol]["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
     if not universe:
         sorted_insts = list(inst_map.items())
         for symbol, inst in sorted_insts[150:350]:
@@ -466,6 +758,21 @@ def get_active_universe_list(univ_type=None):
     elif u == "SMALLCAP": return ("SMALLCAP", load_smallcap_universe())
     elif u == "TOTALMARKET": return ("TOTALMARKET", load_total_market_universe())
     return ("FO", GLOBAL_MARKET_UNIVERSE)
+
+def _fo_sync_loop():
+    while True:
+        refresh_fo_universe()
+        time.sleep(60)
+
+
+@app.route('/api/fo-universe-status')
+def fo_universe_status():
+    return jsonify(count=len(GLOBAL_MARKET_UNIVERSE), **FO_SYNC_STATUS)
+
+
+refresh_fo_universe()
+threading.Thread(target=_fo_sync_loop, daemon=True, name='fo-universe-sync').start()
+
 
 def detect_open_setup(open_p, high_p, low_p):
     if open_p <= 0 or low_p <= 0 or high_p <= 0: return None
@@ -729,13 +1036,21 @@ def fetch_live_upstox_quotes(univ_type="FO"):
                 sym, isin_raw = item["symbol"], item["isin"]
                 q = quotes_data.get(isin_raw) or quotes_data.get(isin_raw.replace("|", ":")) or quotes_data.get(f"NSE_EQ:{sym}") or quotes_data.get(sym)
                 if not q: continue
-                ltp = float(q.get("last_price", 0.0))
+                ltp = float(q.get("last_price") or 0.0)
+                # Invalid/non-trading quotes must never become -100% market movers.
+                if not math.isfinite(ltp) or ltp <= 0:
+                    continue
                 ohlc = q.get("ohlc", {})
                 open_p, low_p, high_p, volume = float(ohlc.get("open") or 0.0), float(ohlc.get("low") or 0.0), float(ohlc.get("high") or 0.0), int(q.get("volume", 0))
                 average_volume = int(q.get("average_volume") or q.get("avg_volume") or (volume * 0.6) or 100000)
                 net_change, prev_close = float(q.get("net_change") or 0.0), float(q.get("prev_close") or q.get("prev_close_price") or 0.0)
-                if prev_close == 0.0 and (ltp - net_change) > 0: prev_close = ltp - net_change
-                price_pct = round(((ltp - prev_close) / prev_close) * 100, 2) if prev_close > 0 else 0.0
+                if prev_close <= 0 and math.isfinite(net_change) and (ltp - net_change) > 0:
+                    prev_close = ltp - net_change
+                if not math.isfinite(prev_close) or prev_close <= 0:
+                    continue
+                price_pct = round(((ltp - prev_close) / prev_close) * 100, 2)
+                if not math.isfinite(price_pct):
+                    continue
                 candle_tag = detect_open_setup(open_p, high_p, low_p)
                 oi_info = futures_oi.get(sym) or {}
                 oi_pct = oi_info.get("oiPct")
@@ -763,8 +1078,8 @@ def fetch_live_upstox_quotes(univ_type="FO"):
                     "deliveryPct": delivery_pct, "isHeavyDelivery": is_heavy_delivery,
                     "tvUrl": tv_url, "growwUrl": groww_url, "sparkline": sparkline_points
                 })
-        except Exception:
-            pass
+        except Exception as exc:
+            app.logger.warning('Equity quote chunk failed: %s', type(exc).__name__)
         return chunk_results
 
     chunks = [target_universe[i:i + chunk_size] for i in range(0, len(target_universe), chunk_size)]
@@ -1216,6 +1531,95 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             'exitCandleLow': outgoing['l'],
             'exitCandleClose': outgoing['c'],
             'zoneBoundarySource': 'SECOND_CANDLE_ONLY'
+        })
+    # Base-free continuation origins: strong same-direction departure.
+    # Both bodies >=70%; departure body at least twice origin body.
+    # Separate continuation pattern; zero compact base candles.
+    for incoming_idx in range(len(m) - 1):
+        outgoing_idx = incoming_idx + 1
+        incoming, outgoing = m[incoming_idx], m[outgoing_idx]
+        if not incoming or not outgoing:
+            continue
+        if not (incoming['ratio'] >= 0.70 and
+                outgoing['ratio'] >= 0.70 and
+                outgoing['body'] >= 2 * incoming['body']):
+            continue
+        if incoming['c'] > incoming['o'] and outgoing['c'] > outgoing['o']:
+            bias, pattern = 'DEMAND', 'Strong Rally Origin'
+            proximal = incoming['c']
+            distal = incoming['l']
+            # Exit must break above the incoming candle, not just turn green.
+            if outgoing['c'] <= incoming['h'] or proximal <= distal:
+                continue
+        elif incoming['c'] < incoming['o'] and outgoing['c'] < outgoing['o']:
+            bias, pattern = 'SUPPLY', 'Strong Drop Origin'
+            proximal = incoming['c']
+            distal = incoming['h']
+            if outgoing['c'] >= incoming['l'] or proximal >= distal:
+                continue
+        else:
+            continue
+
+        risk = abs(proximal - distal)
+        if risk <= 0:
+            continue
+        distance_pct = round(abs(current_ltp - proximal) / current_ltp * 100, 2)
+        # CMP proximity belongs in the UI; never erase historical zones here.
+        # The optional max_dist_pct parameter is retained for API compatibility.
+        test_count, violated, inside_previous = 0, False, False
+        for later in m[outgoing_idx + 1:]:
+            if later is None:
+                continue
+            if bias == 'DEMAND':
+                touched = later['l'] <= proximal and later['h'] >= distal
+                violated = later['c'] < distal
+            else:
+                touched = later['h'] >= proximal and later['l'] <= distal
+                violated = later['c'] > distal
+            if violated:
+                break
+            if touched and not inside_previous:
+                test_count += 1
+                if test_count >= 2:
+                    break  # Second independent touch: permanently exclude this zone
+            inside_previous = touched
+            # Keep counting retests; tested zones remain eligible.
+        if violated or test_count > 1:
+            continue
+        if bias == 'DEMAND' and current_ltp < distal:
+            continue
+        if bias == 'SUPPLY' and current_ltp > distal:
+            continue
+        # Retested zones remain visible; status records the number of retest events.
+        in_zone = min(proximal, distal) <= current_ltp <= max(proximal, distal)
+        status = ('🎯 In Zone · ' if in_zone else '') + ('Untested (Fresh)' if test_count == 0 else f'Tested ({test_count}x)')
+        zones.append({
+            'pattern': pattern, 'bias': bias, 'proximal': round(proximal, 2),
+            'distal': round(distal, 2), 'entry': round(proximal, 2),
+            'stopLoss': round(distal, 2), 'risk': round(risk, 2),
+            'riskPct': round(risk/current_ltp*100, 2),
+            'target1R2': round(proximal+2*risk if bias == 'DEMAND' else proximal-2*risk, 2),
+            'target1R3': round(proximal+3*risk if bias == 'DEMAND' else proximal-3*risk, 2),
+            'status': status, 'testCount': test_count, 'distancePct': distance_pct,
+            'multiplier': round(outgoing['body']/max(incoming['body'], 0.01), 2),
+            'strongZone': True,
+            'followupConfirmed': has_strong_exit_confirmation(candles, outgoing_idx, bias),
+            'tvUrl': f'https://www.tradingview.com/chart/?symbol=NSE:{symbol}',
+            'brokerUrl': f'https://groww.in/stocks/{symbol.lower()}',
+            'timeframe': tf.upper(), 'baseCandles': 0,
+            # Continuation boundaries come from the origin candle.
+            'zoneCandleDate': str(candles[incoming_idx][0]),
+            'zoneCandleOpen': incoming['o'],
+            'zoneCandleHigh': incoming['h'],
+            'zoneCandleLow': incoming['l'],
+            'zoneCandleClose': incoming['c'],
+            'incomingCandleDate': str(candles[incoming_idx][0]),
+            'exitCandleDate': str(candles[outgoing_idx][0]),
+            'exitCandleOpen': outgoing['o'],
+            'exitCandleHigh': outgoing['h'],
+            'exitCandleLow': outgoing['l'],
+            'exitCandleClose': outgoing['c'],
+            'zoneBoundarySource': 'CONTINUATION_ORIGIN'
         })
     # Diagnostic trace of price structures for one symbol/timeframe. This never changes
     # eligibility, and is deliberately not persisted or exposed to anonymous users.
@@ -1951,6 +2355,153 @@ def settings_page():
             message = 'Password updated successfully.'
     return render_template_string(SETTINGS_HTML,css=ACCOUNT_CSS,message=message,error=error,csrf_token=session['settings_csrf'],navigation=SETTINGS_NAV)
 
+
+# StockFinder Pro company logos: same-origin proxy with disk cache.
+# Downloaded automatically on first request; no manual PNG uploads.
+SFP_LOGO_DOMAINS = {'RELIANCE': 'ril.com', 'ONGC': 'ongcindia.com', 'OIL': 'oil-india.com', 'BPCL': 'bharatpetroleum.in', 'IOC': 'iocl.com', 'HINDPETRO': 'hindustanpetroleum.com', 'HPCL': 'hindustanpetroleum.com', 'POWERGRID': 'powergrid.in', 'NTPC': 'ntpc.co.in', 'TATAPOWER': 'tatapower.com', 'ADANIPOWER': 'adanipower.com', 'ADANIGREEN': 'adanigreenenergy.com', 'ADANIENSOL': 'adanienergysolutions.com', 'ADANIENT': 'adanienterprises.com', 'COALINDIA': 'coalindia.in', 'GAIL': 'gailonline.com', 'IREDA': 'ireda.in', 'SUZLON': 'suzlon.com', 'JSWENERGY': 'jswenergy.in', 'NHPC': 'nhpcindia.com', 'SJVN': 'sjvn.nic.in', 'NLCINDIA': 'nlcindia.in', 'CESC': 'cesc.co.in', 'TORNTPOWER': 'torrentpower.com', 'CGPOWER': 'cgglobal.com', 'BHEL': 'bhel.com', 'IEX': 'iexindia.com', 'POWERINDIA': 'hitachienergy.com', 'WAAREEENER': 'waaree.com', 'INOXWIND': 'inoxwind.com', 'PREMIERENE': 'premierenergies.com', 'PETRONET': 'petronetlng.in', 'GUJGASLTD': 'gujaratgas.com', 'MGL': 'mahanagargas.com', 'IGL': 'iglonline.net', 'AEGISLOG': 'aegisindia.com', 'CASTROLIND': 'castrol.com', 'HDFCBANK': 'hdfcbank.com', 'ICICIBANK': 'icicibank.com', 'SBIN': 'sbi.co.in', 'AXISBANK': 'axisbank.com', 'KOTAKBANK': 'kotak.com', 'INDUSINDBK': 'indusind.com', 'BANKBARODA': 'bankofbaroda.in', 'PNB': 'pnbindia.in', 'CANBK': 'canarabank.com', 'INFY': 'infosys.com', 'TCS': 'tcs.com', 'WIPRO': 'wipro.com', 'HCLTECH': 'hcltech.com', 'TECHM': 'techmahindra.com', 'LTIM': 'ltimindtree.com', 'PERSISTENT': 'persistent.com', 'TATAMOTORS': 'tatamotors.com', 'MARUTI': 'marutisuzuki.com', 'M_M': 'mahindra.com', 'EICHERMOT': 'eicher.in', 'BAJAJ_AUTO': 'bajajauto.com', 'HEROMOTOCO': 'heromotocorp.com', 'BHARTIARTL': 'airtel.in', 'ITC': 'itcportal.com', 'HINDUNILVR': 'hul.co.in', 'TITAN': 'titancompany.in', 'ASIANPAINT': 'asianpaints.com', 'ULTRACEMCO': 'ultratechcement.com', 'SUNPHARMA': 'sunpharma.com', 'DRREDDY': 'drreddys.com', 'CIPLA': 'cipla.com', 'APOLLOHOSP': 'apollohospitals.com', 'DIVISLAB': 'divislabs.com', 'TATASTEEL': 'tatasteel.com', 'JSWSTEEL': 'jsw.in', 'HINDALCO': 'hindalco.com', 'BAJFINANCE': 'bajajfinserv.in', 'BAJAJFINSV': 'bajajfinserv.in', 'HDFCLIFE': 'hdfclife.com', 'SBILIFE': 'sbilife.co.in', 'DMART': 'dmartindia.com', 'TRENT': 'trentlimited.com', 'ZOMATO': 'eternal.com', 'ETERNAL': 'eternal.com', 'INDIGO': 'goindigo.in', 'GODREJPROP': 'godrejproperties.com', 'DLF': 'dlf.in', 'LODHA': 'lodhagroup.com', 'LT': 'larsentoubro.com', 'BEL': 'bel-india.in', 'HAL': 'hal-india.co.in', 'GRASIM': 'grasim.com', 'PIDILITIND': 'pidilite.com', 'BRITANNIA': 'britannia.co.in', 'NESTLEIND': 'nestle.in', 'DABUR': 'dabur.com', 'TATACONSUM': 'tataconsumer.com', 'MAXHEALTH': 'maxhealthcare.in', 'PPLPHARMA': 'piramalpharma.com', 'FORTIS': 'fortishealthcare.com', 'MANKIND': 'mankindpharma.com', 'ALKEM': 'alkemlabs.com', 'GLENMARK': 'glenmarkpharma.com', 'LUPIN': 'lupin.com', 'TORNTPHARM': 'torrentpharma.com', 'BIOCON': 'biocon.com', 'AUROPHARMA': 'aurobindo.com', 'ZYDUSLIFE': 'zyduslife.com', 'LAURUSLABS': 'lauruslabs.com', 'ABB': 'new.abb.com', 'ASTRAL': 'astralltd.com', 'BDL': 'bdl-india.in', 'COFORGE': 'coforge.com', 'OFSS': 'oracle.com', 'MPHASIS': 'mphasis.com', 'KPITTECH': 'kpit.com', 'CAMS': 'camsonline.com', 'CDSL': 'cdslindia.com', 'BSE': 'bseindia.com', 'MCX': 'mcxindia.com', 'IRFC': 'irfc.co.in', 'RVNL': 'rvnl.org', 'JIOFIN': 'jfs.in', 'ANGELONE': 'angelone.in', 'NYKAA': 'nykaa.com', 'VBL': 'varunbeverages.com', 'MARICO': 'marico.com', 'COLPAL': 'colgatepalmolive.co.in', 'JUBLFOOD': 'jublfood.com', 'GODREJCP': 'godrejcp.com', 'AUBANK': 'aubank.in', 'FEDERALBNK': 'federalbank.co.in', 'IDFCFIRSTB': 'idfcfirstbank.com', 'UNIONBANK': 'unionbankofindia.co.in', 'YESBANK': 'yesbank.in', 'RBLBANK': 'rblbank.com', 'BANDHANBNK': 'bandhanbank.com', 'BANKINDIA': 'bankofindia.co.in', 'INDIANB': 'indianbank.in', 'MUTHOOTFIN': 'muthootfinance.com', 'MANAPPURAM': 'manappuram.com', 'LTF': 'ltfinance.com', 'RECLTD': 'recindia.nic.in', 'PFC': 'pfcindia.com', 'SHRIRAMFIN': 'shriramfinance.in', 'CHOLAFIN': 'cholamandalam.com', 'POLICYBZR': 'policybazaar.com', 'PAYTM': 'paytm.com', 'KFINTECH': 'kfintech.com', 'HDFCAMC': 'hdfcfund.com', 'ICICIPRULI': 'iciciprulife.com', 'ICICIGI': 'icicilombard.com', 'MOTHERSON': 'motherson.com', 'TVSMOTOR': 'tvsmotor.com', 'BALKRISIND': 'bkt-tires.com', 'BOSCHLTD': 'bosch.in', 'ASHOKLEY': 'ashokleyland.com', 'M_AND_M': 'mahindra.com', 'UNOMINDA': 'unominda.com', 'TIINDIA': 'tiiindia.com', 'SIEMENS': 'siemens.com', 'HAVELLS': 'havells.com', 'VOLTAS': 'voltas.com', 'POLYCAB': 'polycab.com', 'KEI': 'kei-ind.com', 'DIXON': 'dixoninfo.com', 'CUMMINSIND': 'cummins.com', 'MAZDOCK': 'mazagondock.in', 'COCHINSHIP': 'cochinshipyard.in', 'SOLARINDS': 'solargroup.com', 'INDHOTEL': 'ihcltata.com', 'CONCOR': 'concorindia.co.in', 'DELHIVERY': 'delhivery.com', 'NAUKRI': 'infoedge.in', 'INDUSTOWER': 'industowers.com', 'IDEA': 'myvi.in', 'PAGEIND': 'jockey.in', 'SWIGGY': 'swiggy.com', 'ATHER': 'atherenergy.com', 'SAGILITY': 'sagilityhealth.com', 'HYUNDAI': 'hyundai.com', 'FORCEMOT': 'forcemotors.com', 'TMPV': 'tatamotors.com', 'TMCV': 'tatamotors.com', 'SONACOMS': 'sonacomstar.com', 'LTM': 'ltimindtree.com', 'TMPVL': 'tatamotors.com'}
+SFP_LOGO_CACHE_DIR = os.path.join(basedir, 'static', 'logos')
+SFP_LOGO_LOCK = threading.RLock()
+
+@app.route('/api/company-logo/<symbol>')
+def sfp_company_logo(symbol):
+    from flask import Response
+    symbol = symbol.upper().strip()
+    domain = SFP_LOGO_DOMAINS.get(symbol)
+    if not domain:
+        abort(404)
+    os.makedirs(SFP_LOGO_CACHE_DIR, exist_ok=True)
+    cache_file = os.path.join(SFP_LOGO_CACHE_DIR, symbol + '.png')
+    for ext, mime in [('.png','image/png'),('.ico','image/x-icon'),('.gif','image/gif'),('.jpg','image/jpeg'),('.svg','image/svg+xml')]:
+        cached = os.path.join(SFP_LOGO_CACHE_DIR, symbol + ext)
+        if os.path.isfile(cached) and os.path.getsize(cached) > 100:
+            return send_from_directory(SFP_LOGO_CACHE_DIR, symbol + ext, mimetype=mime, max_age=86400)
+    # Only configured domains are requested; no user-supplied URL is accepted.
+    sources = [
+        'https://www.google.com/s2/favicons?domain=' + urllib.parse.quote(domain) + '&sz=128',
+        'https://icons.duckduckgo.com/ip3/' + domain + '.ico',
+    ]
+    for url in sources:
+        try:
+            resp = HTTP_SESSION.get(url, timeout=6, headers={'User-Agent': 'Mozilla/5.0'})
+            data = resp.content
+            ctype = resp.headers.get('Content-Type', '').lower()
+            if resp.status_code != 200 or len(data) < 100 or len(data) > 250000:
+                continue
+            if data.startswith(b'\x89PNG\r\n\x1a\n'):
+                ext, mime = '.png', 'image/png'
+            elif data[:3] == b'\x00\x00\x01':
+                ext, mime = '.ico', 'image/x-icon'
+            elif data.startswith(b'GIF8'):
+                ext, mime = '.gif', 'image/gif'
+            elif data.startswith(b'\xff\xd8\xff'):
+                ext, mime = '.jpg', 'image/jpeg'
+            elif data.lstrip().startswith(b'<svg') and 'svg' in ctype:
+                ext, mime = '.svg', 'image/svg+xml'
+            else:
+                continue
+            with SFP_LOGO_LOCK:
+                target = os.path.join(SFP_LOGO_CACHE_DIR, symbol + ext)
+                with open(target + '.tmp', 'wb') as f:
+                    f.write(data)
+                os.replace(target + '.tmp', target)
+            return Response(data, mimetype=mime, headers={'Cache-Control': 'public, max-age=86400'})
+        except (requests.RequestException, OSError) as exc:
+            app.logger.debug('Logo fetch failed for %s: %s', symbol, exc)
+    abort(404)
+
+
+# Broker connection test: user-isolated Upstox OAuth; other brokers report configuration requirements.
+# Requires: pip install cryptography; set BROKER_TOKEN_ENCRYPTION_KEY (Fernet key),
+# UPSTOX_CLIENT_ID, UPSTOX_CLIENT_SECRET, UPSTOX_REDIRECT_URI.
+class BrokerConnection(db.Model):
+    __tablename__ = 'broker_connection'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    broker = db.Column(db.String(20), nullable=False)
+    token_ciphertext = db.Column(db.Text, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('user_id', 'broker', name='uq_user_broker'),)
+
+with app.app_context():
+    db.create_all()
+
+BROKER_NAMES = {'dhan':'Dhan','zerodha':'Zerodha','upstox':'Upstox','angelone':'Angel One'}
+
+def broker_cipher():
+    from cryptography.fernet import Fernet
+    key = os.getenv('BROKER_TOKEN_ENCRYPTION_KEY','').strip()
+    if not key:
+        raise RuntimeError('BROKER_TOKEN_ENCRYPTION_KEY is missing')
+    return Fernet(key.encode())
+
+@app.route('/api/brokers/status')
+def broker_status():
+    user = current_user()
+    if not user: return jsonify(error='Login required'), 401
+    records = {r.broker:r for r in BrokerConnection.query.filter_by(user_id=user.id).all()}
+    return jsonify(brokers=[{'id':k,'name':v,'connected':k in records,
+        'oauth_configured': bool(os.getenv('UPSTOX_CLIENT_ID') and os.getenv('UPSTOX_CLIENT_SECRET') and os.getenv('UPSTOX_REDIRECT_URI') and os.getenv('BROKER_TOKEN_ENCRYPTION_KEY')) if k=='upstox' else False}
+        for k,v in BROKER_NAMES.items()])
+
+@app.route('/api/brokers/connect/<broker>')
+def broker_connect(broker):
+    user = current_user()
+    if not user: return jsonify(error='Login required'), 401
+    if broker not in BROKER_NAMES: return jsonify(error='Unknown broker'), 404
+    if broker != 'upstox':
+        return jsonify(error=f'{BROKER_NAMES[broker]} partner authentication is not configured yet. Official developer approval and broker-specific credentials are needed; no account was connected.'), 501
+    client_id=os.getenv('UPSTOX_CLIENT_ID','').strip()
+    redirect_uri=os.getenv('UPSTOX_REDIRECT_URI','').strip()
+    if not client_id or not redirect_uri or not os.getenv('UPSTOX_CLIENT_SECRET') or not os.getenv('BROKER_TOKEN_ENCRYPTION_KEY'):
+        return jsonify(error='Configure UPSTOX_CLIENT_ID, UPSTOX_CLIENT_SECRET, UPSTOX_REDIRECT_URI and BROKER_TOKEN_ENCRYPTION_KEY on the server.'), 503
+    state=secrets.token_urlsafe(32)
+    session['broker_oauth_state']=state
+    session['broker_oauth_user_id']=user.id
+    params=urllib.parse.urlencode({'response_type':'code','client_id':client_id,'redirect_uri':redirect_uri,'state':state})
+    return redirect('https://api.upstox.com/v2/login/authorization/dialog?'+params)
+
+@app.route('/api/brokers/callback/upstox')
+def upstox_broker_callback():
+    user=current_user()
+    expected=session.pop('broker_oauth_state',None)
+    uid=session.pop('broker_oauth_user_id',None)
+    if not user or not expected or uid != user.id or not hmac.compare_digest(expected,request.args.get('state','')):
+        return 'Invalid or expired broker login session', 403
+    if request.args.get('error'):
+        return 'Broker declined authorization', 400
+    code=request.args.get('code','')
+    if not code: return 'Missing authorization code',400
+    try:
+        res=requests.post('https://api.upstox.com/v2/login/authorization/token',data={
+            'code':code,'client_id':os.environ['UPSTOX_CLIENT_ID'],
+            'client_secret':os.environ['UPSTOX_CLIENT_SECRET'],
+            'redirect_uri':os.environ['UPSTOX_REDIRECT_URI'],'grant_type':'authorization_code'
+        },headers={'accept':'application/json','Content-Type':'application/x-www-form-urlencoded'},timeout=15)
+        res.raise_for_status()
+        token=res.json().get('access_token')
+        if not token: raise ValueError('Broker returned no access token')
+        cipher=broker_cipher().encrypt(token.encode()).decode()
+        rec=BrokerConnection.query.filter_by(user_id=user.id,broker='upstox').first()
+        if not rec:
+            rec=BrokerConnection(user_id=user.id,broker='upstox',token_ciphertext=cipher)
+            db.session.add(rec)
+        else: rec.token_ciphertext=cipher
+        rec.updated_at=datetime.utcnow()
+        db.session.commit()
+        return redirect('/terminal?broker_connected=upstox')
+    except Exception:
+        app.logger.exception('Upstox broker authorization failed')
+        return 'Broker connection failed. Check server logs and API credentials.',502
+
+@app.route('/api/brokers/disconnect/<broker>',methods=['POST'])
+def broker_disconnect(broker):
+    user=current_user()
+    if not user: return jsonify(error='Login required'),401
+    if broker not in BROKER_NAMES: return jsonify(error='Unknown broker'),404
+    BrokerConnection.query.filter_by(user_id=user.id,broker=broker).delete()
+    db.session.commit()
+    return jsonify(status='disconnected',broker=broker)
+
 @app.route("/terminal")
 def terminal_app():
     if not current_user():
@@ -1975,6 +2526,31 @@ def prevent_auth_page_caching(response):
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
     return response
+
+# Private access on the Render hostname only. Existing subscriptions still apply.
+RENDER_PRIVATE_EMAILS = frozenset({"p.durgasankar999@gmail.com", "rjithendra7@gmail.com"})
+
+@app.before_request
+def restrict_render_private_access():
+    if request.host.split(':')[0].lower().rstrip('.') != 'stockfinder-pro.onrender.com':
+        return None
+    if request.path == '/healthz' and request.method in ('GET', 'HEAD'):
+        return 'OK', 200
+    user = current_user()
+    if user and user.email.strip().lower() in RENDER_PRIVATE_EMAILS:
+        return None
+    if request.path == '/login':
+        if request.method == 'GET':
+            return None
+        if request.method == 'POST' and request.form.get('email', '').strip().lower() in RENDER_PRIVATE_EMAILS:
+            return None
+    if request.path == '/logout':
+        return None
+    return ("<html><head><title>Under Maintenance</title></head>"
+            "<body style='background:#080c14;color:white;text-align:center;padding:15vh 20px;font-family:Arial'>"
+            "<h1 style='color:#f39c12'>STOCKFINDER PRO</h1><h2>Under Maintenance</h2>"
+            "<p>Our platform is temporarily under maintenance. Please try again later.</p>"
+            "</body></html>", 503, {'Cache-Control': 'no-store'})
 
 @app.before_request
 def protect_market_apis():
@@ -2181,7 +2757,13 @@ def get_smart_orb():
     except Exception:
         return jsonify({"status": "success", "data": []})
 
-ZONE_ALGORITHM_VERSION = 'v21_completed_recent_refresh'
+ZONE_ALGORITHM_VERSION = 'v22_continuation_origins_sector_v2'
+
+def _zone_store_key(univ_key, tf):
+    suffix = ''
+    if univ_key == 'FO':
+        suffix = ':' + hashlib.sha256(','.join(sorted(r['symbol'] for r in GLOBAL_MARKET_UNIVERSE)).encode()).hexdigest()[:12]
+    return f'{ZONE_ALGORITHM_VERSION}:{univ_key}:{tf}{suffix}'
 
 ZONE_SCAN_LOCKS = {}
 ZONE_SCAN_LOCKS_GUARD = threading.Lock()
@@ -2202,7 +2784,7 @@ PRECOMPUTE_THREAD = None
 def _stored_zone_snapshot(univ_key, tf):
     try:
         with app.app_context():
-            row = db.session.get(ZoneResultStore, f'{ZONE_ALGORITHM_VERSION}:{univ_key}:{tf}')
+            row = db.session.get(ZoneResultStore, _zone_store_key(univ_key, tf))
             if row is not None:
                 data = json.loads(row.zones_json)
                 if isinstance(data, list):
@@ -2329,7 +2911,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
         results.sort(key=lambda x: (cmp_distance(x), x.get('symbol', '')))
         try:
             with app.app_context():
-                store_key = f'{ZONE_ALGORITHM_VERSION}:{univ_key}:{tf}'
+                store_key = _zone_store_key(univ_key, tf)
                 record = db.session.get(ZoneResultStore, store_key)
                 if record is None:
                     record = ZoneResultStore(cache_key=store_key, zones_json='[]')
@@ -2823,95 +3405,84 @@ def _pb_reaction(frame,level,name):
     return 'Above '+name if b.close>level else 'Below '+name
 
 def _pb_scan_stock(item, tf, market, sector):
-    """Completed-candle swing/candle pullbacks, no mandatory VWAP or sector gate."""
+    """Strict completed-candle impulse, retracement, VWAP rejection and trigger."""
     f = _pb_frame(_pb_candles(item['isin'], tf), tf)
-    if len(f) < 22:
-        return None, 'insufficient_stock_candles'
-    c = f.close.astype(float)
-    e9 = c.ewm(span=9, adjust=False).mean()
-    e20 = c.ewm(span=20, adjust=False).mean()
-    vol = f.volume.astype(float)
-    vw = (((f.high + f.low + f.close) / 3) * vol).cumsum() / vol.cumsum().replace(0, np.nan)
-    sector_name = item.get('sector', 'General')
-    sf = sector.get(sector_name, {})
-    results = []
-    # Check recent COMPLETED candles, including setups waiting for confirmation.
-    for direction in (1, -1):
-        # EMA alignment and EMA20 slope establish the prevailing intraday trend.
-        if direction == 1 and not (e9.iloc[-1] > e20.iloc[-1] and e20.iloc[-1] > e20.iloc[-5]):
-            continue
-        if direction == -1 and not (e9.iloc[-1] < e20.iloc[-1] and e20.iloc[-1] < e20.iloc[-5]):
-            continue
-        for setup_end in range(max(12, len(f)-5), len(f)):
-            # A setup can be 1-3 opposite candles, after a directional impulse.
-            for count in (1, 2, 3):
-                start = setup_end - count + 1
-                if start < 8: continue
-                pull = f.iloc[start:setup_end+1]
-                before = f.iloc[max(0,start-5):start]
-                if len(before) < 3: continue
-                opposite = all((float(r.close) < float(r.open) if direction == 1 else float(r.close) > float(r.open)) for _,r in pull.iterrows())
-                impulse = float(before.close.iloc[-1]) - float(before.close.iloc[0])
-                if not opposite or impulse*direction <= 0: continue
-                # The pullback should retrace, not break down the trend structure.
-                if direction == 1:
-                    if float(pull.low.min()) < float(e20.iloc[start:setup_end+1].min()) * .993: continue
-                    if float(pull.close.iloc[-1]) >= float(before.close.iloc[-1]): continue
-                else:
-                    if float(pull.high.max()) > float(e20.iloc[start:setup_end+1].max()) * 1.007: continue
-                    if float(pull.close.iloc[-1]) <= float(before.close.iloc[-1]): continue
-                # Confirmed swing pivot from past candles ONLY (2 left, 2 right).
-                pivots = []
-                for j in range(2, start-2):
-                    if direction == 1 and float(f.low.iloc[j]) <= float(f.low.iloc[j-2:j+3].min()):
-                        pivots.append((j, float(f.low.iloc[j])))
-                    if direction == -1 and float(f.high.iloc[j]) >= float(f.high.iloc[j-2:j+3].max()):
-                        pivots.append((j, float(f.high.iloc[j])))
-                swing = False
-                if pivots:
-                    pivot = pivots[-1][1]
-                    low = float(pull.low.min()); high = float(pull.high.max())
-                    swing = (low >= pivot*.997 and low <= pivot*1.008) if direction == 1 else (high <= pivot*1.003 and high >= pivot*.992)
-                # Candle pullback is independently valid; swing proximity adds a second type.
-                trigger = float(pull.high.max()) if direction == 1 else float(pull.low.min())
-                later = f.iloc[setup_end+1:]
-                if len(later):
-                    triggered = bool((later.high.astype(float)>trigger).any() if direction == 1 else (later.low.astype(float)<trigger).any())
-                else:
-                    triggered = False
-                # Discard invalidated setups even if they triggered earlier.
-                if len(later) and ((later.low.astype(float)<float(pull.low.min())*.997).any() if direction == 1 else (later.high.astype(float)>float(pull.high.max())*1.003).any()):
-                    continue
-                last = float(c.iloc[-1]); base = float(f.open.iloc[0]); change = (last/base-1)*100 if base else 0
-                vratio = float(vol.iloc[-1]/max(1,vol.iloc[max(0,len(f)-12):-1].mean()))
-                sector_trend = sf.get('trend',0)
-                alignment = ('Aligned' if sector_trend == direction and (market in (0,direction)) else
-                             'Mixed' if sector_trend and market else 'Unavailable')
-                vwap_value = float(vw.iloc[-1]) if np.isfinite(vw.iloc[-1]) else None
-                vwap_status = ('Above VWAP' if last >= vwap_value else 'Below VWAP') if vwap_value is not None else 'Unavailable'
-                momentum = 'Strong' if vratio>=1.2 and abs(change)>=.5 else 'Moderate'
-                levels = None  # Daily levels are optional, not a qualification gate.
-                result = {'symbol':item['symbol'],'sector':sector_name,
-                    'direction':'Bullish' if direction==1 else 'Bearish',
-                    'state':'TRIGGERED' if triggered else 'WATCH',
-                    'time':pull.ts.iloc[-1].strftime('%I:%M %p'),
-                    'momentum':momentum,'vwap':vwap_status,
-                    'sectorChange':round(sf.get('change',0),2) if sf else None,
-                    'marketChange':round(sf.get('market_change',0),2) if sf else None,
-                    'dailyEma20':None,'emaReaction':'Optional',
-                    'pdh':None,'pdl':None,'pdhStatus':'Optional','pdlStatus':'Optional',
-                    'ltp':round(last,2),'volumeRatio':round(vratio,2),
-                    'pattern':'Swing Pullback' if swing else 'Candle Pullback',
-                    'alignment':alignment,'pullbackCandles':count,
-                    'triggerPrice':round(trigger,2),
-                    'setupBar':setup_end}
-                results.append(result)
-    if not results: return None, 'no_valid_pullback'
-    # Most recent setup; prefer confirmed swing structure when recency ties.
-    results.sort(key=lambda r:(r['setupBar'],r['pattern']=='Swing Pullback',r['state']=='TRIGGERED'),reverse=True)
-    chosen=results[0]
-    chosen.pop('setupBar',None)
-    return chosen, 'qualified'
+    if len(f) < 15: return None, 'insufficient_stock_candles'
+    c,h,l,v = f.close, f.high, f.low, f.volume
+    e9=c.ewm(span=9,adjust=False).mean(); e20=c.ewm(span=20,adjust=False).mean()
+    vw=((h+l+c)/3*v).cumsum()/v.cumsum().replace(0,np.nan)
+    tr=pd.concat([h-l,(h-c.shift()).abs(),(l-c.shift()).abs()],axis=1).max(axis=1)
+    atr=tr.ewm(alpha=1/14,adjust=False,min_periods=14).mean()
+    up=h.diff(); down=-l.diff()
+    plus=up.where((up>down)&(up>0),0).ewm(alpha=1/14,adjust=False).mean()
+    minus=down.where((down>up)&(down>0),0).ewm(alpha=1/14,adjust=False).mean()
+    dx=100*(plus-minus).abs()/(plus+minus).replace(0,np.nan)
+    adx=dx.ewm(alpha=1/14,adjust=False,min_periods=14).mean()
+    name=item.get('sector','General'); sf=sector.get(name,{})
+    if market not in (1,-1): return None,'market_neutral_or_unavailable'
+    if sf.get('trend')!=market: return None,'sector_mismatch_or_unavailable'
+    d=market; n=len(f); results=[]
+    for end in range(max(14,n-5),n):
+        # end is the completed rejection candle, not the trigger candle.
+        if not np.isfinite(adx.iloc[end]) or adx.iloc[end]<20: continue
+        if d*(e9.iloc[end]-e20.iloc[end])<=0 or d*(e20.iloc[end]-e20.iloc[end-4])<=0: continue
+        scale=float(atr.iloc[end]); level=float(vw.iloc[end])
+        if not np.isfinite(scale) or scale<=0 or not np.isfinite(level): continue
+        r=f.iloc[end]; span=float(r.high-r.low)
+        if span<=0 or d*(r.close-r.open)<=0: continue
+        if d*(r.close-level)<=0: continue
+        if (r.close-r.low)/span<.65 if d==1 else (r.high-r.close)/span<.65: continue
+        for count in (1,2,3):
+            start=end-count
+            if start<7: continue
+            pull=f.iloc[start:end]; imp=f.iloc[start-5:start]; prior=f.iloc[max(0,start-10):start-5]
+            if len(prior)<2: continue
+            if not all(d*(x.close-x.open)<0 for x in pull.itertuples()): continue
+            origin=float(imp.low.min() if d==1 else imp.high.max())
+            peak=float(imp.high.max() if d==1 else imp.low.min())
+            move=d*(peak-origin)
+            if move<max(1.8*scale,.003*abs(origin)): continue
+            if d*(imp.close.iloc[-1]-imp.open.iloc[0])<.65*move: continue
+            if sum(d*(x.close-x.open)>0 for x in imp.itertuples())<3: continue
+            if d*(peak-(prior.high.max() if d==1 else prior.low.min()))<=0: continue
+            correction=f.iloc[start:end+1]
+            extreme=float(correction.low.min() if d==1 else correction.high.max())
+            depth=d*(peak-extreme)/move
+            if not .25<=depth<=.70: continue
+            if d*(extreme-origin)<=0: continue
+            # Actual VWAP touch on a pullback/rejection bar; no mere above/below label.
+            tol=.15*scale
+            if not any(np.isfinite(vw.iloc[j]) and f.low.iloc[j]-tol<=vw.iloc[j]<=f.high.iloc[j]+tol for j in range(start,end+1)): continue
+            if any(d*(c.iloc[j]-vw.iloc[j])<-.25*scale for j in range(start,end+1)): continue
+            trigger=float(r.high if d==1 else r.low)
+            later=f.iloc[end+1:]; triggered=False; invalid=False
+            for bar in later.itertuples():
+                if (bar.low<=extreme if d==1 else bar.high>=extreme): invalid=True; break
+                if (bar.high>trigger if d==1 else bar.low<trigger): triggered=True
+            if invalid: continue
+            if d*(c.iloc[-1]-vw.iloc[-1])<=0: continue
+            # Swing type requires an actual confirmed prior pivot and a new higher low/lower high.
+            pivots=[j for j in range(2,start-2) if (l.iloc[j]<min(l.iloc[j-2:j]) and l.iloc[j]<min(l.iloc[j+1:j+3])) if d==1] if d==1 else [j for j in range(2,start-2) if h.iloc[j]>max(h.iloc[j-2:j]) and h.iloc[j]>max(h.iloc[j+1:j+3])]
+            swing=bool(pivots and d*(extreme-f.iloc[pivots[-1]]['low' if d==1 else 'high'])>0)
+            results.append((end,triggered,swing,count,trigger,scale))
+    if not results: return None,'no_strict_pullback'
+    end,triggered,swing,count,trigger,scale=max(results,key=lambda x:(x[0],x[1],x[2]))
+    levels=_pb_daily_levels(item['isin'])
+    if not levels: return None,'daily_levels_unavailable'
+    ref=levels['pdh' if d==1 else 'pdl']; ema=levels['ema20']; last=float(c.iloc[-1])
+    if d*(last-ema)<=0 or d*(last-ref)<-.005*ref: return None,'daily_confirmation_failed'
+    if abs(float(c.iloc[end])-ref)>.01*ref: return None,'not_near_pdh_pdl'
+    ratio=float(v.iloc[end]/max(1,v.iloc[max(0,end-10):end].mean()))
+    return {'symbol':item['symbol'],'sector':name,'direction':'Bullish' if d==1 else 'Bearish',
+        'state':'TRIGGERED' if triggered else 'WATCH','time':f.ts.iloc[end].strftime('%I:%M %p'),
+        'momentum':'Strong' if adx.iloc[end]>=25 and ratio>=1.2 else 'Moderate',
+        'vwap':'VWAP Support Confirmed' if d==1 else 'VWAP Resistance Confirmed',
+        'sectorChange':round(sf.get('change',0),2),'marketChange':round(sf.get('market_change',0),2),
+        'dailyEma20':round(ema,2),'emaReaction':'Above EMA20' if d==1 else 'Below EMA20',
+        'pdh':levels['pdh'],'pdl':levels['pdl'],'pdhStatus':_pb_reaction(f,levels['pdh'],'PDH'),
+        'pdlStatus':_pb_reaction(f,levels['pdl'],'PDL'),'ltp':round(last,2),'volumeRatio':round(ratio,2),
+        'pattern':'Swing Pullback' if swing else 'Candle Pullback','alignment':'Aligned',
+        'pullbackCandles':count,'triggerPrice':round(trigger,2),'adx':round(float(adx.iloc[end]),2)},'qualified'
 
 def _pb_worker(tf):
     key=str(tf)
@@ -3294,15 +3865,6 @@ def ticker_bar():
 
     return jsonify({"status": "success", "data": ticker_results})
 
-if __name__ == "__main__":
-    start_smart_orb_background_thread()
-    if os.getenv('SFP_PRECOMPUTE', '0') == '1':
-        start_zone_precompute()
-    port = int(os.environ.get('PORT', 5000))
-    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False, threaded=True)
-
-
-
 # StockFinder Pro: verified index overview, independent of the FO screener universe.
 _INDEX_OVERVIEW_CACHE = {}
 _INDEX_CONSTITUENTS = {
@@ -3389,4 +3951,321 @@ def index_overview():
                'breadth':breadth,'asOf':datetime.now(pytz.timezone('Asia/Kolkata')).isoformat()}
     _INDEX_OVERVIEW_CACHE[name] = (time.time(),payload)
     return jsonify(payload)
+
+
+
+class TelegramLink(db.Model):
+    user_id = db.Column(db.Integer, primary_key=True)
+    chat_id = db.Column(db.String(24), unique=True, nullable=True)
+    code = db.Column(db.String(64), unique=True, nullable=True)
+    expires = db.Column(db.DateTime, nullable=True)
+
+def tg_api(method, payload):
+    token=os.getenv('TG_BOT_TOKEN','').strip()
+    if not token: return None
+    try:
+        r=requests.post('https://api.telegram.org/bot'+token+'/'+method,json=payload,timeout=15)
+        j=r.json()
+        return j.get('result') if r.ok and j.get('ok') else None
+    except Exception: return None
+
+def tg_ready():
+    return bool(os.getenv('TG_BOT_TOKEN') and os.getenv('TG_WORKER')=='1')
+
+def alert_ready():
+    return tg_ready() or (wa_configured() and os.getenv('WA_WORKER')=='1')
+
+def alert_destination(d,u):
+    if d.get('channel')=='telegram':
+        link=db.session.get(TelegramLink,u.id)
+        return 'T'+str(u.id) if link and link.chat_id else ''
+    phone=re.sub(r'[ +()-]','',str(d.get('phone','')))
+    if len(phone)==10: phone='91'+phone
+    return phone if re.fullmatch(r'[1-9][0-9]{9,14}',phone) else ''
+
+def destination_ready(phone):
+    if phone.startswith('T'):
+        link=db.session.get(TelegramLink,int(phone[1:]))
+        return tg_ready() and bool(link and link.chat_id)
+    return wa_configured() and os.getenv('WA_WORKER')=='1'
+
+@app.route('/api/telegram-link',methods=['GET','POST'])
+def telegram_link():
+    u=current_user()
+    if not u or not active_subscription(u): return jsonify(message='Active subscription required'),403
+    link=db.session.get(TelegramLink,u.id)
+    if request.method=='POST':
+        if request.headers.get('X-SFP-Alert')!='1': return jsonify(message='Invalid request'),403
+        d=request.get_json(silent=True) or {}
+        if d.get('action')=='disconnect':
+            if link: db.session.delete(link); db.session.commit()
+            return jsonify(connected=False,configured=tg_ready())
+        if d.get('action')=='test':
+            if not link or not link.chat_id or not tg_ready(): return jsonify(message='Connect Telegram first'),400
+            if not tg_api('sendMessage',{'chat_id':link.chat_id,'text':'StockFinder Pro — Telegram test alert'}): return jsonify(message='Telegram delivery failed'),502
+            return jsonify(message='Test message accepted by Telegram')
+        if not tg_ready(): return jsonify(message='Set TG_BOT_TOKEN and TG_WORKER=1 on server'),400
+        bot=tg_api('getMe',{})
+        if not bot or not bot.get('username'): return jsonify(message='Bot token invalid or Telegram unavailable'),502
+        if not link: link=TelegramLink(user_id=u.id); db.session.add(link)
+        link.code=secrets.token_urlsafe(24); link.expires=datetime.utcnow()+timedelta(minutes=10); db.session.commit()
+        return jsonify(url='https://t.me/'+bot['username']+'?start='+link.code,connected=bool(link.chat_id),configured=True)
+    return jsonify(connected=bool(link and link.chat_id),configured=tg_ready())
+
+def telegram_poll():
+    offset=0
+    while True:
+        updates=tg_api('getUpdates',{'offset':offset,'timeout':8,'allowed_updates':['message']})
+        for update in updates or []:
+            try:
+                m=update.get('message',{}); chat=m.get('chat',{}); parts=m.get('text','').split()
+                if chat.get('type')=='private' and len(parts)==2 and parts[0]=='/start':
+                    with app.app_context():
+                        link=TelegramLink.query.filter_by(code=parts[1]).first()
+                        if link and link.expires and link.expires>datetime.utcnow():
+                            cid=str(chat['id']); other=TelegramLink.query.filter_by(chat_id=cid).first()
+                            if not other or other.user_id==link.user_id:
+                                link.chat_id=cid; link.code=None; link.expires=None; db.session.commit()
+                                tg_api('sendMessage',{'chat_id':cid,'text':'StockFinder Pro connected. Return to the website and save your alerts.'})
+                offset=update['update_id']+1
+            except Exception: app.logger.warning('Telegram linking failed'); break
+        time.sleep(2)
+
+class ZoneWhatsAppAlert(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, nullable=False, index=True)
+    phone = db.Column(db.String(16), nullable=False)
+    symbol = db.Column(db.String(40), nullable=False)
+    tf = db.Column(db.String(12), nullable=False)
+    bias = db.Column(db.String(8), nullable=False)
+    low = db.Column(db.Float, nullable=False)
+    high = db.Column(db.Float, nullable=False)
+    trigger = db.Column(db.String(8), nullable=False)
+    status = db.Column(db.String(16), default='armed', nullable=False)
+
+class AlertHistoryDetail(db.Model):
+    key = db.Column(db.String(64), primary_key=True)
+    symbol = db.Column(db.String(40), nullable=False)
+    kind = db.Column(db.String(80), nullable=False)
+    detail = db.Column(db.Text, nullable=False)
+    channel = db.Column(db.String(16), nullable=False)
+    timestamp = db.Column(db.String(40), nullable=False)
+
+@app.route('/api/alert-history')
+def alert_history():
+    u=current_user()
+    if not u: return jsonify(message='Login required'),401
+    rows=WhatsAppDelivery.query.filter_by(user_id=u.id).order_by(WhatsAppDelivery.day.desc()).limit(200).all()
+    result=[]
+    for r in rows:
+        d=db.session.get(AlertHistoryDetail,r.key)
+        result.append(dict(day=r.day,status=r.status,symbol=d.symbol if d else '',kind=d.kind if d else 'Previous notification',detail=d.detail if d else 'Details were not recorded',channel=d.channel if d else '',timestamp=d.timestamp if d else r.day))
+    return jsonify(deliveries=sorted(result,key=lambda x:x['timestamp'],reverse=True))
+
+@app.route('/api/zone-whatsapp', methods=['GET','POST'])
+def zone_whatsapp():
+    u=current_user()
+    if not u or not active_subscription(u): return jsonify(message='Active subscription required'),403
+    if request.method=='GET':
+        return jsonify(alerts=[dict(id=a.id,symbol=a.symbol,tf=a.tf,bias=a.bias,low=a.low,high=a.high,status=a.status,trigger=a.trigger) for a in ZoneWhatsAppAlert.query.filter_by(user_id=u.id).order_by(ZoneWhatsAppAlert.id.desc()).limit(100)],configured=alert_ready())
+    if request.headers.get('X-SFP-Alert')!='1': return jsonify(message='Invalid request'),403
+    d=request.get_json(silent=True) or {}
+    if 'cancel' in d:
+        a=ZoneWhatsAppAlert.query.filter_by(id=d['cancel'],user_id=u.id,status='armed').first()
+        if a: a.status='cancelled'; db.session.commit()
+        return jsonify(message='Alert cancelled')
+    phone=alert_destination(d,u)
+    if not phone or d.get('consent') is not True: return jsonify(message='Connect Telegram or enter WhatsApp number and consent'),400
+    trigger=d.get('trigger')
+    if trigger not in ('touch','near','above','below'): return jsonify(message='Invalid trigger'),400
+    if trigger in ('above','below'):
+        try:
+            sym=str(d['symbol']).strip().upper(); target=float(d['price'])
+            if sym not in load_all_upstox_instruments() or not math.isfinite(target) or target<=0: raise ValueError()
+        except (KeyError,TypeError,ValueError): return jsonify(message='Invalid stock or target price'),400
+        if ZoneWhatsAppAlert.query.filter_by(user_id=u.id,status='armed').count()>=50: return jsonify(message='Maximum 50 active alerts'),400
+        if not ZoneWhatsAppAlert.query.filter_by(user_id=u.id,phone=phone,symbol=sym,tf='price',bias='PRICE',low=target,high=target,trigger=trigger,status='armed').first():
+            db.session.add(ZoneWhatsAppAlert(user_id=u.id,phone=phone,symbol=sym,tf='price',bias='PRICE',low=target,high=target,trigger=trigger)); db.session.commit()
+        return jsonify(message='Custom price alert saved')
+    rows=d.get('zones')
+    if not isinstance(rows,list) or not 1<=len(rows)<=20: return jsonify(message='Select 1–20 zones'),400
+    if ZoneWhatsAppAlert.query.filter_by(user_id=u.id,status='armed').count()+len(rows)>50: return jsonify(message='Maximum 50 active alerts'),400
+    for z in rows:
+        try:
+            sym=str(z['symbol']); tf=z['tf']; bias=z['bias']; lo,hi=sorted([float(z['proximal']),float(z['distal'])])
+            assert re.fullmatch(r'[A-Z0-9&._ -]{1,40}',sym) and tf in ('day','week','month','quarter','halfyear') and bias in ('DEMAND','SUPPLY') and 0<lo<hi and math.isfinite(hi)
+        except (KeyError,TypeError,ValueError,AssertionError): db.session.rollback(); return jsonify(message='Invalid zone'),400
+        existing=ZoneWhatsAppAlert.query.filter_by(user_id=u.id,phone=phone,symbol=sym,tf=tf,bias=bias,low=lo,high=hi,trigger=trigger,status='armed').first()
+        if not existing: db.session.add(ZoneWhatsAppAlert(user_id=u.id,phone=phone,symbol=sym,tf=tf,bias=bias,low=lo,high=hi,trigger=trigger))
+    db.session.commit()
+    return jsonify(message='Zone alerts saved' if alert_ready() else 'Saved; WhatsApp API or worker not configured')
+
+def zone_whatsapp_loop():
+    while True:
+        try:
+            now=datetime.now(pytz.timezone('Asia/Kolkata'))
+            if alert_ready() and now.weekday()<5 and (9,15)<=(now.hour,now.minute)<=(15,30):
+                with app.app_context():
+                    alerts=ZoneWhatsAppAlert.query.filter_by(status='armed').all()
+                    if alerts:
+                        # Query only watched instruments; do not request futures OI.
+                        instruments=load_all_upstox_instruments()
+                        symbols={a.symbol for a in alerts}; prices={}
+                        keys={sym:instruments[sym]['inst_key'] for sym in symbols if sym in instruments}
+                        for i in range(0,len(keys),100):
+                            batch=list(keys.items())[i:i+100]
+                            r=HTTP_SESSION.get('https://api.upstox.com/v2/market-quote/quotes',headers={'Authorization':f'Bearer {UPSTOX_ACCESS_TOKEN}'},params={'instrument_key':','.join(k for _,k in batch)},timeout=8)
+                            if not r.ok: continue
+                            data=r.json().get('data',{})
+                            for sym,k in batch:
+                                q=data.get(k) or data.get(k.replace('|',':')) or data.get('NSE_EQ:'+sym) or {}
+                                prices[sym]=float(q.get('last_price') or 0)
+                        for a in alerts:
+                            u=db.session.get(User,a.user_id); price=prices.get(a.symbol,0)
+                            if not u or not wa_eligible(u) or not math.isfinite(price) or price<=0: continue
+                            hit=a.low<=price<=a.high
+                            if a.trigger=='near': hit=hit or (a.bias=='DEMAND' and a.high<price<=a.high*1.01) or (a.bias=='SUPPLY' and a.low*.99<=price<a.low)
+                            if a.trigger=='above': hit=price>=a.low
+                            if a.trigger=='below': hit=price<=a.low
+                            if not hit or not destination_ready(a.phone): continue
+                            day=now.date().isoformat()
+                            if WhatsAppDelivery.query.filter_by(user_id=a.user_id,day=day).count()>=20: continue
+                            if ZoneWhatsAppAlert.query.filter_by(id=a.id,status='armed').update({'status':'sending'})!=1: db.session.rollback(); continue
+                            db.session.commit()
+                            detail=f"{a.tf.upper()} | {a.bias} zone INR {a.low:.2f}–{a.high:.2f} | CMP INR {price:.2f} | {now:%d %b %H:%M} IST | {'Inside zone' if a.low<=price<=a.high else 'Near zone'}"
+                            if a.tf=='price': detail=f'Custom target INR {a.low:.2f} | CMP INR {price:.2f} | At or {a.trigger} target | {now:%d %b %H:%M} IST'
+                            ok=wa_deliver(a,'Custom price alert' if a.tf=='price' else 'Zone alert',a.symbol,detail,str(a.id))
+                            a.status='accepted' if ok else 'failed'; db.session.commit()
+        except Exception as exc: app.logger.warning('Zone alert worker: %s',type(exc).__name__)
+        time.sleep(30)
+
+class AutoZonePreference(db.Model):
+    user_id = db.Column(db.Integer, primary_key=True)
+    settings = db.Column(db.Text, nullable=False)
+
+@app.route('/api/auto-zone-alerts', methods=['GET','POST'])
+def auto_zone_settings():
+    u=current_user()
+    if not u: return jsonify(message='Login required'),401
+    if not active_subscription(u) and not (request.method=='POST' and (request.get_json(silent=True) or {}).get('enabled') is False): return jsonify(message='Active subscription required'),403
+    p=db.session.get(AutoZonePreference,u.id)
+    defaults=dict(enabled=False,phone='',biases=['DEMAND','SUPPLY'],tfs=['day','week','quarter'],distance=1,edge='distal',tested=False)
+    if request.method=='POST':
+        if request.headers.get('X-SFP-Alert')!='1' or not request.is_json: return jsonify(message='Invalid request'),400
+        d=request.get_json(silent=True)
+        if not isinstance(d,dict): return jsonify(message='Invalid settings'),400
+        if d.get('enabled') is False:
+            if p:
+                old=json.loads(p.settings); old['enabled']=False; p.settings=json.dumps(old); db.session.commit()
+        else:
+            phone=alert_destination(d,u)
+            tfs=d.get('tfs'); biases=d.get('biases'); distance=d.get('distance'); edge=d.get('edge')
+            if not phone: return jsonify(message='Connect Telegram and press Start first' if d.get('channel')=='telegram' else 'Enter a valid WhatsApp number'),400
+            if d.get('consent') is not True: return jsonify(message='Tick the consent checkbox before activating alerts'),400
+            if not isinstance(tfs,list) or not tfs or any(x not in PRECOMPUTE_TIMEFRAMES for x in tfs) or not isinstance(biases,list) or not biases or any(x not in ('DEMAND','SUPPLY') for x in biases) or distance not in (0.25,0.5,1,2) or edge not in ('proximal','distal'): return jsonify(message='Check phone, consent and filters'),400
+            settings=dict(enabled=True,phone=phone,tfs=tfs,biases=biases,distance=distance,edge=edge,tested=d.get('tested') is True)
+            if not p: p=AutoZonePreference(user_id=u.id,settings='{}'); db.session.add(p)
+            p.settings=json.dumps(settings); db.session.commit()
+    settings=json.loads(p.settings) if p else defaults
+    return jsonify(settings=settings,configured=destination_ready(settings['phone']) if settings.get('phone') else False)
+
+def auto_zone_distance(price, proximal, distal, bias, edge):
+    if not all(math.isfinite(x) and x>0 for x in (price,proximal,distal)): return None
+    if bias=='DEMAND' and distal<proximal and price>=distal: pass
+    elif bias=='SUPPLY' and proximal<distal and price<=distal: pass
+    else: return None
+    if edge=='proximal' and min(proximal,distal)<=price<=max(proximal,distal): return 0.0
+    reference = distal if edge=='distal' else proximal
+    return abs(price-reference)/reference*100
+
+def auto_zone_tick(now):
+    prefs=[]
+    for p in AutoZonePreference.query.all():
+        s=json.loads(p.settings); u=db.session.get(User,p.user_id)
+        if s.get('enabled') and u and wa_eligible(u) and destination_ready(s['phone']): prefs.append((p.user_id,s))
+    if not prefs: return
+    univ,items=get_active_universe_list('FO')
+    snapshots={}
+    for tf in {tf for _,s in prefs for tf in s['tfs']}:
+        rows,updated=_stored_zone_snapshot(univ,tf)
+        if updated is None or updated.date()!=datetime.utcnow().date():
+            _begin_zone_job(univ,tf,items)
+            continue
+        snapshots[tf]=rows or []
+    if not snapshots: return
+    quotes=QUOTE_CACHE.get('FO', {})
+    if time.time()-quotes.get('last_updated',0)<30 and quotes.get('data'):
+        prices={q['symbol']:q['ltp'] for q in quotes['data']}
+    else:
+        prices={}
+        for i in range(0,len(items),100):
+            batch=items[i:i+100]
+            r=HTTP_SESSION.get('https://api.upstox.com/v2/market-quote/quotes', headers={'Authorization':f'Bearer {UPSTOX_ACCESS_TOKEN}'},params={'instrument_key':','.join(x['isin'] for x in batch)},timeout=8)
+            if not r.ok: continue
+            data=r.json().get('data',{})
+            for x in batch:
+                q=data.get(x['isin']) or data.get(x['isin'].replace('|',':')) or data.get('NSE_EQ:'+x['symbol']) or {}
+                prices[x['symbol']]=float(q.get('last_price') or 0)
+    from types import SimpleNamespace
+    for uid,s in prefs:
+        nearest={}
+        for tf in s['tfs']:
+            for z in snapshots.get(tf,[]):
+                bias=z.get('bias'); sym=z.get('symbol'); price=prices.get(sym,0)
+                tests=int(z.get('testCount',0) or 0)
+                if bias not in s['biases'] or tests not in ((0,1) if s['tested'] else (0,)): continue
+                prox=float(z['proximal']); dist=float(z['distal'])
+                gap=auto_zone_distance(price,prox,dist,bias,s['edge'])
+                if gap is None: continue
+                rank=auto_zone_distance(price,prox,dist,bias,'proximal')
+                key=(sym,bias)
+                item=(rank,gap,tf,z,price,prox,dist)
+                if key not in nearest or (rank,gap)<nearest[key][:2]: nearest[key]=item
+        for _,gap,tf,z,price,prox,dist in sorted(nearest.values(),key=lambda x:x[1]):
+            if gap>s['distance']: continue
+            event=hashlib.sha256(f"auto:{uid}:{tf}:{z['symbol']}:{z['bias']}:{prox}:{dist}:{z.get('zoneCandleDate')}".encode()).hexdigest()
+            if db.session.get(WhatsAppDelivery,event): continue
+            db.session.expire_all()
+            current=db.session.get(AutoZonePreference,uid)
+            if not current or json.loads(current.settings)!=s: break
+            day=now.date().isoformat()
+            if WhatsAppDelivery.query.filter_by(user_id=uid,day=day).count()>=20: break
+            db.session.add(WhatsAppDelivery(key=event,user_id=uid,day=day,status='pending'))
+            try: db.session.commit()
+            except Exception: db.session.rollback(); continue
+            label={'day':'Daily','week':'Weekly','month':'Monthly','quarter':'Quarterly','halfyear':'Half-yearly'}.get(tf,tf)
+            detail=f"{label} | {z.get('pattern','')} | CMP INR {price:.2f} | Proximal {prox:.2f} | Wick {dist:.2f} | Distance {gap:.2f}% ({s['edge']}) | {z.get('status','')} | {now:%d %b %H:%M} IST"
+            db.session.add(AlertHistoryDetail(key=event,symbol=z['symbol'],kind=z['bias']+' zone nearby',detail=detail,channel='Telegram' if str(s['phone']).startswith('tg:') else 'WhatsApp',timestamp=now.isoformat()))
+            db.session.commit()
+            ok=wa_send(s['phone'],z['bias']+' zone nearby',z['symbol'],detail)
+            db.session.get(WhatsAppDelivery,event).status='accepted' if ok else 'failed'; db.session.commit()
+
+def auto_zone_loop():
+    while True:
+        try:
+            now=datetime.now(pytz.timezone('Asia/Kolkata'))
+            if alert_ready() and now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30):
+                with app.app_context(): auto_zone_tick(now)
+        except Exception as exc: app.logger.warning('Auto zone alerts: %s',type(exc).__name__)
+        time.sleep(30)
+
+with app.app_context():
+    db.create_all()
+if os.getenv('WA_WORKER')=='1' or tg_ready():
+    threading.Thread(target=zone_whatsapp_loop,daemon=True,name='zone-whatsapp').start()
+    threading.Thread(target=auto_zone_loop,daemon=True,name='auto-zone-whatsapp').start()
+
+
+
+if tg_ready():
+    threading.Thread(target=telegram_poll,daemon=True,name='telegram-link').start()
+
+if __name__ == "__main__":
+    start_smart_orb_background_thread()
+    if os.getenv('SFP_PRECOMPUTE', '0') == '1':
+        start_zone_precompute()
+    port = int(os.environ.get('PORT', 5000))
+    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False, threaded=True)
+
+
 

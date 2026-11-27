@@ -967,14 +967,37 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 @media(max-width:600px){.sfp-vfx-terminal .vfx-head{padding:16px;align-items:flex-start;flex-direction:column}.vfx-head h3 em{display:none}.vfx-head-right{width:100%;justify-content:space-between}.vfx-stage{min-height:275px}.vfx-stage-copy{padding:65px 16px 55px;max-width:100%}.vfx-direction{font-size:28px}.vfx-corner-label{top:13px;right:13px;font-size:8px}.vfx-stage-foot{padding:10px 14px;font-size:8px}.vfx-data-cell{padding:13px 12px}.vfx-data-cell strong{font-size:14px}.vfx-footer{flex-direction:column;gap:3px}}
 @media(prefers-reduced-motion:reduce){.vfx-breadth-track>div,.vfx-stage{transition:none!important}}
 </style>
-<style>.alert-modal-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-right:40px}.alert-modal-header .alert-modal-x{position:absolute;top:14px;right:14px;z-index:5;display:grid!important;visibility:visible!important;opacity:1!important}.alert-modal-x{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;padding:0;border:1px solid #34495e;border-radius:9px;background:#182838;color:#dce8f4;font:26px/1 Arial,sans-serif;cursor:pointer}.alert-modal-x:hover{background:#35485b;color:white}.alert-modal-x:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}#za-dialog #za-list[hidden]{display:none!important}</style></head>
+<style>.alert-modal-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-right:40px}.alert-modal-header .alert-modal-x{position:absolute;top:14px;right:14px;z-index:5;display:grid!important;visibility:visible!important;opacity:1!important}.alert-modal-x{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;padding:0;border:1px solid #34495e;border-radius:9px;background:#182838;color:#dce8f4;font:26px/1 Arial,sans-serif;cursor:pointer}.alert-modal-x:hover{background:#35485b;color:white}.alert-modal-x:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}#za-dialog #za-list[hidden]{display:none!important}</style><style>html[data-theme=light] body,html[data-theme=ocean] body,html[data-theme=amoled] body{background:var(--bg)!important}html[data-theme] .sidebar,html[data-theme] .market-ticker-container,html[data-theme] .sfp-market-pulse{background:var(--sidebar-bg)!important;border-color:var(--border)!important}html[data-theme] .sfp-pulse-item,html[data-theme] #view-scr .kpi-card,html[data-theme] #view-scr .toolbar,html[data-theme] #view-scr #table-wrapper,html[data-theme] #view-scr .sfp-intelligence,html[data-theme] #view-scr .sfp-intel-tile{background:var(--panel)!important;border-color:var(--border)!important}html[data-theme] #view-scr #table-wrapper th{background:var(--th-bg)!important;color:var(--muted)!important}html[data-theme] #view-scr .search-box{background:var(--input-bg)!important}html[data-theme=light]{--panel:#fff}</style><style id="sfp-sidebar-spacing">
+#app-sidebar {padding:22px 16px!important; overflow-y:auto!important; overflow-x:hidden; scrollbar-width:thin; flex-shrink:0; background:var(--sidebar-bg)!important;}
+#app-sidebar > * {flex-shrink:0;}
+#app-sidebar .sfp-sidebar-brand {margin-bottom:26px!important; padding:8px 5px!important;}
+#app-sidebar .sidebar-nav {gap:9px!important;}
+#app-sidebar .nav-btn {min-height:46px!important; padding:11px 13px!important; gap:12px!important; line-height:1.4; white-space:normal; flex-shrink:0;}
+#app-sidebar .sfp-universe-section {margin-top:24px!important; padding-top:16px; border-top:1px solid var(--border);}
+#app-sidebar .universe-dropdown {min-height:44px;}
+#app-sidebar .toggle-row {min-height:44px; margin-top:10px; padding:10px 12px;}
+#app-sidebar .sfp-account-nav {margin-top:24px; padding-top:16px; gap:9px;}
+#app-sidebar .sfp-section-label {font-size:10px; font-weight:700; letter-spacing:1px; color:var(--muted); padding:0 5px 5px;}
+@media(min-width:1025px){#app-sidebar {width:260px!important;min-width:260px!important;} }
+@media(max-width:1024px){#app-sidebar {width:min(310px,88vw)!important;min-width:0!important;}}
+</style>
+<style>
+#app-sidebar{height:100vh!important;height:100dvh!important;max-height:100dvh!important;min-height:0!important;overflow:hidden!important;display:flex!important;flex-direction:column!important;padding:16px 12px!important;}
+#app-sidebar > .sfp-sidebar-brand{flex:0 0 auto!important;margin-bottom:14px!important;}
+#app-sidebar > .sfp-sidebar-scroll{flex:1 1 0!important;min-height:0!important;overflow-y:auto!important;overflow-x:hidden!important;overscroll-behavior-y:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--primary) transparent;padding:0 7px 10px 0;touch-action:pan-y;}
+#app-sidebar .sfp-sidebar-scroll::-webkit-scrollbar{width:5px;}
+#app-sidebar .sfp-sidebar-scroll::-webkit-scrollbar-thumb{background:var(--primary);border-radius:10px;}
+#app-sidebar .sfp-sidebar-scroll::-webkit-scrollbar-track{background:transparent;}
+#app-sidebar > .sfp-sidebar-clock{flex:0 0 auto!important;margin:0!important;padding:12px 0 0;border-top:1px solid var(--border);}
+</style>
+</head>
 <body>
 
   <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
 
   <aside class="sidebar" id="app-sidebar">
     <a class="brand sfp-sidebar-brand" href="/" aria-label="StockFinder Pro landing page"><span class="sfp-brand-mark" aria-hidden="true">⌕</span><span class="sfp-brand-name">StockFinder<em>Pro</em><small>TRADING SCREENER &amp; ZONE ANALYSIS</small></span><span class="dot" id="api-status" title="API connection status"></span></a>
-    <div class="sidebar-nav">
+    <div class="sfp-sidebar-scroll"><div class="sidebar-nav"><div class="sfp-section-label">MARKET WORKSPACE</div>
 
       <button class="nav-btn" onclick="sfpNavigate('overview')" data-sfp-side="overview"><span style="font-size:1.1rem;">◈</span> Market Overview</button>
       <button class="nav-btn active" id="btn-scr" onclick="sfpNavigate('stocks')" data-sfp-side="stocks"><span style="font-size:1.1rem;">📊</span> Live Screener</button>
@@ -984,7 +1007,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       <button class="nav-btn" id="btn-zones" onclick="sfpNavigate('zones')" data-sfp-side="zones"><span style="font-size:1.1rem;">🎯</span> D&S Zones</button>
       <button class="nav-btn" id="btn-watchlist" onclick="sfpNavigate('watchlist')" data-sfp-side="watchlist"><span style="font-size:1.1rem;">⭐</span> My Watchlist</button>
     </div>
-    <div style="margin-top: auto;">
+    <div class="sfp-universe-section">
         <label style="font-size: 0.7rem; color: var(--muted); font-weight: 700; margin-bottom: 8px; display: block;">MARKET UNIVERSE</label>
         <select id="universe-selector" class="universe-dropdown" onchange="switchUniverse(this.value)">
           <option value="FO">📊 F&O Universe (Default)</option>
@@ -994,22 +1017,18 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
           <option value="TOTALMARKET">🌐 Nifty Total Market</option>
         </select>
       </div>
-      <div class="toggle-row" onclick="document.getElementById('compact-toggle').click()">
-        <span class="toggle-label">⚏ Compact View</span>
-        <label class="switch" onclick="event.stopPropagation()"><input type="checkbox" id="compact-toggle" onchange="toggleCompactMode(this.checked)"><span class="slider"></span></label>
-      </div>
-      <div class="toggle-row" onclick="document.getElementById('auto-refresh-toggle').click()">
+     <div class="toggle-row" onclick="document.getElementById('auto-refresh-toggle').click()">
         <span class="toggle-label">🔄 Auto-Refresh</span>
         <label class="switch" onclick="event.stopPropagation()"><input type="checkbox" id="auto-refresh-toggle" checked onchange="toggleAutoRefresh(this.checked)"><span class="slider"></span></label>
       </div>
-      <div class="sfp-account-nav" aria-label="Account menu">
+      <div class="sfp-account-nav" aria-label="Account menu"><div class="sfp-section-label">ACCOUNT &amp; ACCESS</div>
         <button type="button" class="nav-btn" onclick="sfpOpenBroker()">🔗 &nbsp; Connect Broker</button>
         <a href="/admin" class="nav-btn" id="adminAccessLink" style="display:none">🔐 &nbsp; Administrator Console</a><a href="/account/profile" class="nav-btn">👤 &nbsp; Profile</a>
         <a href="/settings" class="nav-btn">⚙️ &nbsp; Settings</a>
         <a href="/logout" class="nav-btn sfp-logout">🚪 &nbsp; Logout</a>
       </div>
-      <div class="mono" style="font-size: 0.75rem; color: var(--muted); margin-top: 1.5rem; text-align: center;">MARKET TIME<br><span id="clock" style="color:var(--strong-text); font-size: 1.1rem; font-weight: 700; display: block; margin-top: 4px;">--:--:--</span></div>
-    </div>
+      </div>
+      <div class="mono sfp-sidebar-clock" style="font-size: 0.75rem; color: var(--muted); text-align: center;">MARKET TIME<br><span id="clock" style="color:var(--strong-text); font-size: 1.1rem; font-weight: 700; display: block; margin-top: 4px;">--:--:--</span></div>
   </aside>
 
   <div class="main-wrapper">
@@ -2453,4 +2472,3 @@ function historyOpen(){document.getElementById('history-dialog').showModal();his
 async function historyLoad(){const st=document.getElementById('history-status');st.textContent='Loading…';try{const a=await zaReq();historyAlerts=a.alerts;historyDeliveries=[];historyRender();const r=await fetch('/api/alert-history');if(!r.ok)throw Error('Notification history unavailable');historyDeliveries=(await r.json()).deliveries;historyRender();st.textContent='';}catch(e){st.textContent=e.message;}}
 function historyRender(){const f=document.getElementById('history-filter').value,root=document.getElementById('history-rows');root.replaceChildren();const rows=f==='delivery'?historyDeliveries:historyAlerts.filter(a=>f==='all'||a.status===f);for(const a of rows){const card=document.createElement('div');card.style.cssText='border:1px solid #304256;border-radius:12px;padding:14px;display:grid;gap:8px';const head=document.createElement('strong');head.textContent=(a.symbol||'Notification')+' · '+(a.status==='accepted'?'Accepted by provider':a.status==='armed'?'Active':a.status);const detail=document.createElement('div');detail.textContent=f==='delivery'?[a.timestamp,a.channel,a.kind,a.detail].filter(Boolean).join(' | '):a.tf==='price'?`Target ₹${a.low} · ${a.trigger}`:`${a.tf} · ${a.bias} · ₹${a.low}–₹${a.high}`;card.append(head,detail);if(f!=='delivery'&&a.status==='armed'){const b=document.createElement('button');b.className='filter-btn';b.textContent='Cancel alert';b.onclick=async()=>{try{await zaReq({cancel:a.id});await historyLoad()}catch(e){document.getElementById('history-status').textContent=e.message}};card.append(b);}root.append(card);}if(!rows.length)root.textContent='No alerts in this category.';}
 </script><script>fetch('/admin/access-status').then(r=>r.json()).then(d=>{if(d.admin)document.getElementById('adminAccessLink').style.display='flex'}).catch(()=>{});</script></body></html>
-

@@ -81,6 +81,16 @@ class DeviceLogin(db.Model):
     revoked = db.Column(db.Boolean, nullable=False, default=False)
 
 
+class LoginActivity(db.Model):
+    __tablename__ = 'login_activity'
+    session_id = db.Column(db.Integer, db.ForeignKey('device_login.id'), primary_key=True)
+    login_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    last_seen = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    ended_at = db.Column(db.DateTime)
+    end_reason = db.Column(db.String(32))
+    device = db.Column(db.String(300), nullable=False, default='')
+
+
 def establish_device_login(user):
     # Every browser/device gets its own independent, revocable login token.
     session.clear()
@@ -90,6 +100,8 @@ def establish_device_login(user):
                          token_hash=hashlib.sha256(token.encode()).hexdigest(),
                          expires_at=datetime.utcnow() + timedelta(days=30))
     db.session.add(record)
+    db.session.flush()
+    db.session.add(LoginActivity(session_id=record.id, device=request.headers.get('User-Agent','')[:300]))
     db.session.commit()
     session['user'] = user.email
     session['device_token'] = token
@@ -101,6 +113,10 @@ def revoke_device_login():
         record = DeviceLogin.query.filter_by(token_hash=hashlib.sha256(token.encode()).hexdigest()).first()
         if record:
             record.revoked = True
+            activity = db.session.get(LoginActivity, record.id)
+            if activity and not activity.ended_at:
+                activity.ended_at = datetime.utcnow()
+                activity.end_reason = 'Logout'
             db.session.commit()
     session.clear()
 
@@ -158,7 +174,12 @@ def current_user():
         revoked=False).first()
     if not record or record.expires_at <= datetime.utcnow():
         return None
-    return user if email_allowed(user.email) else None
+    if not email_allowed(user.email): return None
+    activity = db.session.get(LoginActivity, record.id)
+    if activity and (datetime.utcnow()-activity.last_seen).total_seconds() >= 60:
+        activity.last_seen = datetime.utcnow()
+        db.session.commit()
+    return user
 
 def is_admin(user):
     """Admin access requires a validated device login and configured account."""
@@ -2549,7 +2570,7 @@ def logout():
 @app.after_request
 def prevent_auth_page_caching(response):
     # Avoid restoring a previous account or login screen from mobile browser cache.
-    if request.path in ('/login', '/signup', '/logout', '/account') or request.path.startswith('/account/'):
+    if request.path in ('/login', '/signup', '/logout', '/account', '/admin', '/terminal') or request.path.startswith(('/account/', '/admin/')):
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
@@ -2584,13 +2605,64 @@ def restrict_private_access():
 @app.route('/admin')
 def admin_console():
     user = current_user()
+    if not user: return redirect(url_for('login_page'))
     if not is_admin(user): abort(403)
     users = User.query.order_by(User.created_at.desc()).all()
     subs = Subscription.query.filter(Subscription.expires_at > datetime.utcnow()).all()
     payments = Payment.query.order_by(Payment.created_at.desc()).all()
     active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
     paid = [p for p in payments if p.status in ('paid','captured','success')]
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td></tr>{% endfor %}</table></div></section><section class="card"><h2>Active subscriptions</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Plan</th><th>Expiry (UTC)</th></tr>{% for r in subs %}<tr><td>{{r.user_id}}</td><td>{{r.plan}}</td><td>{{r.expires_at}}</td></tr>{% else %}<tr><td colspan="3">No active paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Amount</th><th>Status</th></tr>{% for p in payments[:100] %}<tr><td>{{p.user_id}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td></tr>{% else %}<tr><td colspan="3">No payments</td></tr>{% endfor %}</table></div></section><section class="card"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main></body></html>''',css=ACCOUNT_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Users with valid sessions',len(active_ids)),('Active subscriptions',len(subs)),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td></tr>{% endfor %}</table></div></section><section class="card"><h2>Active subscriptions</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Plan</th><th>Expiry (UTC)</th></tr>{% for r in subs %}<tr><td>{{r.user_id}}</td><td>{{r.plan}}</td><td>{{r.expires_at}}</td></tr>{% else %}<tr><td colspan="3">No active paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Amount</th><th>Status</th></tr>{% for p in payments[:100] %}<tr><td>{{p.user_id}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td></tr>{% else %}<tr><td colspan="3">No payments</td></tr>{% endfor %}</table></div></section><section class="card"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main></body></html>''',css=ACCOUNT_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Users with valid sessions',len(active_ids)),('Active subscriptions',len(subs)),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+
+
+def end_login_session(rec, reason):
+    rec.revoked = True
+    activity = db.session.get(LoginActivity, rec.id)
+    if activity and not activity.ended_at:
+        activity.ended_at = datetime.utcnow()
+        activity.end_reason = reason
+
+
+def login_ist(value):
+    if not value: return 'Not recorded'
+    return value.replace(tzinfo=timezone.utc).astimezone(pytz.timezone('Asia/Kolkata')).strftime('%d %b %Y %I:%M:%S %p')
+
+
+@app.route('/admin/login-activity', methods=['GET','POST'])
+def admin_login_activity():
+    owner = current_user()
+    if not owner: return redirect(url_for('login_page'))
+    if not is_admin(owner): abort(403)
+    if 'activity_csrf' not in session: session['activity_csrf'] = secrets.token_urlsafe(32)
+    if request.method == 'POST':
+        if not hmac.compare_digest(session['activity_csrf'], request.form.get('csrf','')): abort(403)
+        rec = db.session.get(DeviceLogin, request.form.get('session_id',type=int)) if request.form.get('session_id',type=int) else None
+        if not rec or rec.user_id == owner.id: abort(400)
+        end_login_session(rec, 'Admin revoked')
+        db.session.commit()
+        return redirect(url_for('admin_login_activity'))
+    q = db.session.query(DeviceLogin, User, LoginActivity).join(User, User.id == DeviceLogin.user_id).outerjoin(LoginActivity, LoginActivity.session_id == DeviceLogin.id)
+    selected = request.args.get('day','')
+    if selected:
+        try: start = datetime.strptime(selected,'%Y-%m-%d') - timedelta(hours=5,minutes=30)
+        except ValueError: abort(400)
+        q = q.filter(LoginActivity.login_at >= start, LoginActivity.login_at < start+timedelta(days=1))
+    rows=[]
+    now=datetime.utcnow()
+    for rec,u,a in q.order_by(DeviceLogin.id.desc()).all():
+        valid = not rec.revoked and rec.expires_at > now and email_allowed(u.email)
+        status = 'Valid session' if valid else ('Revoked' if rec.revoked else ('Expired' if rec.expires_at <= now else 'Restricted'))
+        rows.append(dict(id=rec.id,email=u.email,login=login_ist(a.login_at if a else None),seen=login_ist(a.last_seen if a else None),end=login_ist(a.ended_at if a else None),reason=a.end_reason if a and a.end_reason else '',device=a.device if a else 'Not recorded',status=status,can_revoke=valid and u.id != owner.id))
+    if request.args.get('format')=='csv':
+        out=io.StringIO(); writer=csv.writer(out)
+        writer.writerow(['Email','Login IST','Last request IST','Logout/revocation IST','Reason','Device','Status'])
+        def safe(v):
+            v=str(v); return "'"+v if v.lstrip().startswith(('=','+','-','@')) or v.startswith(('\t','\r','\n')) else v
+        for r in rows: writer.writerow([safe(r[k]) for k in ('email','login','seen','end','reason','device','status')])
+        return app.response_class(out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=login_activity.csv','Cache-Control':'no-store'})
+    return render_template_string(LOGIN_ACTIVITY_HTML,css=ACCOUNT_CSS,rows=rows,day=selected,csrf=session['activity_csrf'],counts={r['email']:sum(x['email']==r['email'] and x['login']!='Not recorded' for x in rows) for r in rows})
+
+LOGIN_ACTIVITY_HTML = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login Activity</title>{{css|safe}}<style>.table-wrap{overflow:auto}td{max-width:320px;overflow-wrap:anywhere}table{width:100%}form{margin:12px 0}</style></head><body><main class="wrap"><a href="/admin">← Administrator Console</a><h1>User Login Activity</h1><p>All times IST. Valid session does not mean currently online. Last request updates at most once per minute. Older sessions have no recorded login time.</p><form method="get"><label>Login date <input type="date" name="day" value="{{day}}"></label><button class="btn">Filter</button> <a href="/admin/login-activity">Clear</a> · <a href="{{url_for('admin_login_activity',day=day,format='csv')}}">Download CSV</a></form><section class="card"><h2>Sessions ({{rows|length}})</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Login (IST)</th><th>Last request</th><th>Logout / revoked</th><th>Device / browser</th><th>Status</th><th>Recorded logins in view</th><th>Action</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.email}}</td><td>{{r.login}}</td><td>{{r.seen}}</td><td>{{r.end}} {{r.reason}}</td><td>{{r.device}}</td><td>{{r.status}}</td><td>{{counts[r.email]}}</td><td>{% if r.can_revoke %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="session_id" value="{{r.id}}"><button class="btn secondary">Force logout</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="8">No sessions found</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>"""
 
 @app.route('/admin/access-status')
 def access_status():
@@ -2616,7 +2688,9 @@ def manage_access():
             row.allowed = action == 'add'
             if action == 'remove':
                 u = User.query.filter_by(email=email).first()
-                if u: DeviceLogin.query.filter_by(user_id=u.id).update({'revoked':True})
+                if u and not is_admin(u):
+                    for rec in DeviceLogin.query.filter_by(user_id=u.id, revoked=False).all():
+                        end_login_session(rec, 'Access removed')
         elif action in ('public','payments'):
             row = db.session.get(AccessSetting,action)
             if not row:

@@ -967,7 +967,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 @media(max-width:600px){.sfp-vfx-terminal .vfx-head{padding:16px;align-items:flex-start;flex-direction:column}.vfx-head h3 em{display:none}.vfx-head-right{width:100%;justify-content:space-between}.vfx-stage{min-height:275px}.vfx-stage-copy{padding:65px 16px 55px;max-width:100%}.vfx-direction{font-size:28px}.vfx-corner-label{top:13px;right:13px;font-size:8px}.vfx-stage-foot{padding:10px 14px;font-size:8px}.vfx-data-cell{padding:13px 12px}.vfx-data-cell strong{font-size:14px}.vfx-footer{flex-direction:column;gap:3px}}
 @media(prefers-reduced-motion:reduce){.vfx-breadth-track>div,.vfx-stage{transition:none!important}}
 </style>
-</head>
+<style>.alert-modal-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-right:40px}.alert-modal-header .alert-modal-x{position:absolute;top:14px;right:14px;z-index:5;display:grid!important;visibility:visible!important;opacity:1!important}.alert-modal-x{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;padding:0;border:1px solid #34495e;border-radius:9px;background:#182838;color:#dce8f4;font:26px/1 Arial,sans-serif;cursor:pointer}.alert-modal-x:hover{background:#35485b;color:white}.alert-modal-x:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}#za-dialog #za-list[hidden]{display:none!important}</style></head>
 <body>
 
   <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
@@ -975,6 +975,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
   <aside class="sidebar" id="app-sidebar">
     <a class="brand sfp-sidebar-brand" href="/" aria-label="StockFinder Pro landing page"><span class="sfp-brand-mark" aria-hidden="true">⌕</span><span class="sfp-brand-name">StockFinder<em>Pro</em><small>TRADING SCREENER &amp; ZONE ANALYSIS</small></span><span class="dot" id="api-status" title="API connection status"></span></a>
     <div class="sidebar-nav">
+
       <button class="nav-btn" onclick="sfpNavigate('overview')" data-sfp-side="overview"><span style="font-size:1.1rem;">◈</span> Market Overview</button>
       <button class="nav-btn active" id="btn-scr" onclick="sfpNavigate('stocks')" data-sfp-side="stocks"><span style="font-size:1.1rem;">📊</span> Live Screener</button>
       <button class="nav-btn" onclick="sfpNavigate('movers')" data-sfp-side="movers"><span style="font-size:1.1rem;">↗</span> Market Movers</button>
@@ -1002,6 +1003,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
         <label class="switch" onclick="event.stopPropagation()"><input type="checkbox" id="auto-refresh-toggle" checked onchange="toggleAutoRefresh(this.checked)"><span class="slider"></span></label>
       </div>
       <div class="sfp-account-nav" aria-label="Account menu">
+        <button type="button" class="nav-btn" onclick="sfpOpenBroker()">🔗 &nbsp; Connect Broker</button>
         <a href="/account/profile" class="nav-btn">👤 &nbsp; Profile</a>
         <a href="/settings" class="nav-btn">⚙️ &nbsp; Settings</a>
         <a href="/logout" class="nav-btn sfp-logout">🚪 &nbsp; Logout</a>
@@ -1061,7 +1063,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
         <div class="toolbar">
           <div class="filter-wrapper" id="screener-filters">
             <button class="filter-btn active" onclick="setFilter('VOL_SHOCKER', this)">💥 VOL SHOCKERS</button>
-            <button class="filter-btn" onclick="openPullbackScanner()">📈 PULLBACK SCANNER</button>
+            
             <button class="filter-btn" onclick="setFilter('OPEN=LOW', this)">🟢 OPEN=LOW</button>
             <button class="filter-btn" onclick="setFilter('OPEN=HIGH', this)">🔴 OPEN=HIGH</button>
             <button class="filter-btn" onclick="setFilter('Long Buildup', this)">LONG</button>
@@ -1099,7 +1101,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       <div id="view-pullback" style="display:none">
         <div class="panel">
           <div class="sfp-pullback-heading"><h3 style="color:var(--strong-text);margin:0">📈 Pullback Scanner</h3><button type="button" class="filter-btn sfp-pullback-back" onclick="sfpNavigate('stocks')" aria-label="Back to Live Screener">← Back to Screener</button></div>
-          <p style="font-size:.76rem;margin-bottom:16px">5-minute and 15-minute Swing / Candle Pullbacks. EMA 9/20 trend required; VWAP and sector alignment are optional confirmations. Completed candles only.</p>
+          <p style="font-size:.76rem;margin-bottom:16px">5-minute and 15-minute Swing / Candle Pullbacks. Strict impulse, retracement, VWAP rejection, ADX and market/sector alignment required. Completed candles only.</p>
           <div class="toolbar" style="gap:10px">
             <label>Timeframe <select class="universe-dropdown" style="width:auto" id="pb-tf" onchange="fetchPullbacks(true)"><option value="5">5 Minutes</option><option value="15">15 Minutes</option></select></label>
             <label>Setup <select class="universe-dropdown" style="width:auto" id="pb-pattern" onchange="renderPullbacks()"><option value="All">Both Types</option><option value="Swing Pullback">Swing Pullback</option><option value="Candle Pullback">Candle Pullback</option></select></label>
@@ -1188,6 +1190,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
             </div>
             
             <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+              <button class="filter-btn" onclick="azOpen()">🔔 Auto Zone Alerts</button> <button class="filter-btn" onclick="customPriceOpen()">🔔 Custom Price Alert</button> <button class="filter-btn" onclick="historyOpen()">◷ Alerts History</button>
               <select id="zones-bias-filter" aria-label="Demand or Supply zones" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
                 <option value="ALL">Demand &amp; Supply</option>
                 <option value="DEMAND">Demand Only</option>
@@ -1326,86 +1329,10 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 
     // Official company website favicons. Unknown symbols retain the initials badge.
     // Using explicit symbol-to-domain mappings prevents incorrect company logos.
-    const STOCK_LOGO_DOMAINS = Object.freeze({
-      RELIANCE:'ril.com', ONGC:'ongcindia.com', OIL:'oil-india.com', BPCL:'bharatpetroleum.in',
-      IOC:'iocl.com', HINDPETRO:'hindustanpetroleum.com', HPCL:'hindustanpetroleum.com',
-      POWERGRID:'powergrid.in', NTPC:'ntpc.co.in', TATAPOWER:'tatapower.com',
-      ADANIPOWER:'adanipower.com', ADANIGREEN:'adanigreenenergy.com', ADANIENSOL:'adanienergysolutions.com',
-      ADANIENT:'adanienterprises.com', COALINDIA:'coalindia.in', GAIL:'gailonline.com',
-      IREDA:'ireda.in', SUZLON:'suzlon.com', JSWENERGY:'jswenergy.in',
-      NHPC:'nhpcindia.com', SJVN:'sjvn.nic.in', NLCINDIA:'nlcindia.in',
-      CESC:'cesc.co.in', TORNTPOWER:'torrentpower.com', CGPOWER:'cgglobal.com',
-      BHEL:'bhel.com', IEX:'iexindia.com', POWERINDIA:'hitachienergy.com',
-      WAAREEENER:'waaree.com', INOXWIND:'inoxwind.com', PREMIERENE:'premierenergies.com',
-      PETRONET:'petronetlng.in', GUJGASLTD:'gujaratgas.com', MGL:'mahanagargas.com',
-      IGL:'iglonline.net', AEGISLOG:'aegisindia.com', CASTROLIND:'castrol.com',
-      HDFCBANK:'hdfcbank.com', ICICIBANK:'icicibank.com', SBIN:'sbi.co.in',
-      AXISBANK:'axisbank.com', KOTAKBANK:'kotak.com', INDUSINDBK:'indusind.com',
-      BANKBARODA:'bankofbaroda.in', PNB:'pnbindia.in', CANBK:'canarabank.com',
-      INFY:'infosys.com', TCS:'tcs.com', WIPRO:'wipro.com', HCLTECH:'hcltech.com',
-      TECHM:'techmahindra.com', LTIM:'ltimindtree.com', PERSISTENT:'persistent.com',
-      TATAMOTORS:'tatamotors.com', MARUTI:'marutisuzuki.com', M_M:'mahindra.com',
-      EICHERMOT:'eicher.in', BAJAJ_AUTO:'bajajauto.com', HEROMOTOCO:'heromotocorp.com',
-      BHARTIARTL:'airtel.in', ITC:'itcportal.com', HINDUNILVR:'hul.co.in',
-      TITAN:'titancompany.in', ASIANPAINT:'asianpaints.com', ULTRACEMCO:'ultratechcement.com',
-      SUNPHARMA:'sunpharma.com', DRREDDY:'drreddys.com', CIPLA:'cipla.com',
-      APOLLOHOSP:'apollohospitals.com', DIVISLAB:'divislabs.com',
-      TATASTEEL:'tatasteel.com', JSWSTEEL:'jsw.in', HINDALCO:'hindalco.com',
-      BAJFINANCE:'bajajfinserv.in', BAJAJFINSV:'bajajfinserv.in', HDFCLIFE:'hdfclife.com',
-      SBILIFE:'sbilife.co.in', DMART:'dmartindia.com', TRENT:'trentlimited.com',
-      ZOMATO:'eternal.com', ETERNAL:'eternal.com', INDIGO:'goindigo.in',
-      GODREJPROP:'godrejproperties.com', DLF:'dlf.in', LODHA:'lodhagroup.com',
-      LT:'larsentoubro.com', BEL:'bel-india.in', HAL:'hal-india.co.in',
-      GRASIM:'grasim.com', PIDILITIND:'pidilite.com', BRITANNIA:'britannia.co.in',
-      NESTLEIND:'nestle.in', DABUR:'dabur.com', TATACONSUM:'tataconsumer.com',
-      // Additional sector heatmap mappings; unmapped stocks keep the safe initials fallback.
-      MAXHEALTH:'maxhealthcare.in', PPLPHARMA:'piramalpharma.com',
-      FORTIS:'fortishealthcare.com', MANKIND:'mankindpharma.com',
-      ALKEM:'alkemlabs.com', GLENMARK:'glenmarkpharma.com',
-      LUPIN:'lupin.com', TORNTPHARM:'torrentpharma.com',
-      BIOCON:'biocon.com', AUROPHARMA:'aurobindo.com',
-      ZYDUSLIFE:'zyduslife.com', LAURUSLABS:'lauruslabs.com',
-      ABB:'new.abb.com', ASTRAL:'astralltd.com', BDL:'bdl-india.in',
-      COFORGE:'coforge.com', OFSS:'oracle.com', MPHASIS:'mphasis.com',
-      KPITTECH:'kpit.com', CAMS:'camsonline.com', CDSL:'cdslindia.com',
-      BSE:'bseindia.com', MCX:'mcxindia.com', IRFC:'irfc.co.in',
-      RVNL:'rvnl.org', JIOFIN:'jfs.in', ANGELONE:'angelone.in',
-      NYKAA:'nykaa.com', VBL:'varunbeverages.com',
-      MARICO:'marico.com', COLPAL:'colgatepalmolive.co.in',
-      JUBLFOOD:'jublfood.com', GODREJCP:'godrejcp.com',
-      APOLLOHOSP:'apollohospitals.com', AUBANK:'aubank.in',
-      FEDERALBNK:'federalbank.co.in', IDFCFIRSTB:'idfcfirstbank.com',
-      UNIONBANK:'unionbankofindia.co.in', YESBANK:'yesbank.in',
-      RBLBANK:'rblbank.com', BANDHANBNK:'bandhanbank.com',
-      BANKINDIA:'bankofindia.co.in', INDIANB:'indianbank.in',
-      MUTHOOTFIN:'muthootfinance.com', MANAPPURAM:'manappuram.com',
-      LTF:'ltfinance.com', RECLTD:'recindia.nic.in', PFC:'pfcindia.com',
-      SHRIRAMFIN:'shriramfinance.in', CHOLAFIN:'cholamandalam.com',
-      POLICYBZR:'policybazaar.com', PAYTM:'paytm.com',
-      KFINTECH:'kfintech.com', HDFCAMC:'hdfcfund.com',
-      ICICIPRULI:'iciciprulife.com', ICICIGI:'icicilombard.com',
-      MOTHERSON:'motherson.com', TVSMOTOR:'tvsmotor.com',
-      BALKRISIND:'bkt-tires.com', BOSCHLTD:'bosch.in',
-      ASHOKLEY:'ashokleyland.com', BAJAJ_AUTO:'bajajauto.com',
-      M_AND_M:'mahindra.com', 'M&M':'mahindra.com',
-      'BAJAJ AUTO':'bajajauto.com',
-      UNOMINDA:'unominda.com', TIINDIA:'tiiindia.com',
-      SIEMENS:'siemens.com', HAVELLS:'havells.com',
-      VOLTAS:'voltas.com', POLYCAB:'polycab.com',
-      KEI:'kei-ind.com', DIXON:'dixoninfo.com',
-      CUMMINSIND:'cummins.com', MAZDOCK:'mazagondock.in',
-      COCHINSHIP:'cochinshipyard.in', SOLARINDS:'solargroup.com',
-      INDHOTEL:'ihcltata.com', CONCOR:'concorindia.co.in',
-      DELHIVERY:'delhivery.com', NAUKRI:'infoedge.in',
-      INDUSTOWER:'industowers.com', IDEA:'myvi.in',
-      PAGEIND:'jockey.in', SWIGGY:'swiggy.com',
-      ATHER:'atherenergy.com', SAGILITY:'sagilityhealth.com'
-    });
 
     function getStockLogoUrl(symbol) {
       const key = String(symbol || '').trim().toUpperCase();
-      const domain = STOCK_LOGO_DOMAINS[key];
-      return domain ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64` : '';
+      return key ? `/api/company-logo/${encodeURIComponent(key)}` : '';
     }
 
     function createStockLogoMarkup(symbol) {
@@ -2132,7 +2059,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
           <td style="font-weight:700; color:${z.bias === 'DEMAND' ? 'var(--green)' : 'var(--red)'};">₹${Number(z.proximal || 0).toFixed(2)}</td>
           <td style="color:var(--strong-text);">₹${Number(z.distal || 0).toFixed(2)}</td>
           <td><span class="badge ${z.status.includes('In Zone') ? 'badge-gold' : 'badge-muted'}">${z.status}</span></td>
-          <td style="min-width:180px;white-space:normal;line-height:1.9">${zoneActionHTML(z)}</td>
+          <td style="min-width:180px;white-space:normal;line-height:1.9">${zoneActionHTML(z)} <button class="filter-btn" onclick="zoneAlertOpen(${rawZonesData.indexOf(z)})">🔔 Set Alert</button></td>
         </tr>
       `).join('');
     }
@@ -2452,5 +2379,77 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
     <div id="sfp-news-content" aria-live="polite">Loading news...</div>
   </section>
 </div>
-</body>
-</html>
+
+<style>
+.sfp-broker-overlay{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px}
+.sfp-broker-overlay.open{display:flex}
+.sfp-broker-dialog{width:min(560px,100%);max-height:85vh;overflow:auto;background:var(--sidebar-bg,#10151e);border:1px solid var(--primary);border-radius:18px;padding:22px;color:var(--strong-text);box-shadow:0 20px 70px #0009}
+.sfp-broker-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:18px}
+.sfp-broker-item{border:1px solid var(--border);border-radius:12px;padding:15px;background:var(--input-bg);min-width:0}
+.sfp-broker-item button{width:100%;padding:10px;background:var(--primary);color:#151515;border:0;border-radius:8px;font-weight:800;cursor:pointer;margin-top:10px}
+.sfp-broker-item button:disabled{opacity:.6;cursor:wait}
+.sfp-broker-message{font-size:12px;color:var(--muted);margin-top:8px;overflow-wrap:anywhere}
+@media(max-width:480px){.sfp-broker-grid{grid-template-columns:1fr}.sfp-broker-dialog{padding:16px}}
+</style>
+<div class="sfp-broker-overlay" id="sfp-broker-overlay" role="dialog" aria-modal="true" aria-label="Connect broker" onclick="if(event.target===this)sfpCloseBroker()">
+ <div class="sfp-broker-dialog">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><strong style="font-size:18px;color:var(--primary)">Connect Your Broker</strong><button class="filter-btn" onclick="sfpCloseBroker()" aria-label="Close">✕</button></div>
+  <p class="sfp-broker-message">Private integration testing. Only an authorized broker connection is saved; existing screener data source is unchanged.</p>
+  <div id="sfp-broker-grid" class="sfp-broker-grid">Loading…</div>
+  <p id="sfp-broker-feedback" class="sfp-broker-message" role="status"></p>
+ </div>
+</div>
+<script>
+function sfpCloseBroker(){document.getElementById('sfp-broker-overlay').classList.remove('open')}
+async function sfpOpenBroker(){
+ document.getElementById('sfp-broker-overlay').classList.add('open');
+ const grid=document.getElementById('sfp-broker-grid');grid.textContent='Loading…';
+ try{const r=await fetch('/api/brokers/status',{credentials:'same-origin'});if(!r.ok)throw Error('Please log in again');const j=await r.json();grid.replaceChildren();
+ for(const b of j.brokers){const card=document.createElement('div');card.className='sfp-broker-item';const name=document.createElement('strong');name.textContent=b.name;const state=document.createElement('p');state.className='sfp-broker-message';state.textContent=b.connected?'● Connected':'Not connected';const btn=document.createElement('button');btn.textContent=b.connected?'Disconnect':'Connect / Test';btn.onclick=()=>sfpBrokerAction(b.id,b.connected,btn);card.append(name,state,btn);grid.append(card)}
+ }catch(e){grid.textContent=e.message}
+}
+async function sfpBrokerAction(id,connected,btn){
+ const feedback=document.getElementById('sfp-broker-feedback');feedback.textContent='';btn.disabled=true;
+ try{const url=connected?'/api/brokers/disconnect/'+id:'/api/brokers/connect/'+id;const r=await fetch(url,{method:connected?'POST':'GET',credentials:'same-origin',redirect:'manual'});
+ if(!connected && (r.type==='opaqueredirect'||r.status>=300&&r.status<400)){window.location.href=url;return}
+ const data=await r.json();if(!r.ok)throw Error(data.error||'Connection failed');sfpOpenBroker();
+ }catch(e){feedback.textContent=e.message;btn.disabled=false}
+}
+if(new URLSearchParams(location.search).get('broker_connected')){window.addEventListener('load',()=>sfpOpenBroker())}
+</script>
+<style>
+#za-dialog,#auto-zone-dialog{box-sizing:border-box!important;width:min(94vw,540px)!important;padding:26px!important;background:#101b26!important;color:#e8f0fa!important;border:1px solid #304256!important;border-radius:22px!important;box-shadow:0 24px 90px #0009;font-size:14px;line-height:1.5}#za-dialog::backdrop,#auto-zone-dialog::backdrop{background:#050a12b8;backdrop-filter:blur(5px)}#za-dialog h2,#auto-zone-dialog h2{font-size:23px;margin:0 0 18px;font-weight:750}#za-dialog label,#auto-zone-dialog label{display:block;font-size:13px;color:#aebed0;margin:9px 0}#za-dialog select,#za-dialog input:not([type=checkbox]),#auto-zone-dialog select,#auto-zone-dialog input:not([type=checkbox]){display:block;width:100%;box-sizing:border-box;min-height:44px;margin-top:6px;background:#0a1420;color:#eef5ff;border:1px solid #35475b;border-radius:10px;padding:10px 12px;font-size:14px}#za-dialog input[type=checkbox],#auto-zone-dialog input[type=checkbox]{accent-color:#38bdf8;margin-right:8px}#za-title{padding:14px;background:#172b3b;border:1px solid #304b60;border-radius:12px;font-weight:700;font-size:16px}#za-choices,#az-tfs,#az-bias{padding:10px 14px;background:#142331;border:1px solid #293d50;border-radius:12px}#za-zone-help{font-size:12px;color:#92a6bb}#za-dialog .filter-btn,#auto-zone-dialog .filter-btn{padding:9px 13px;border-radius:9px;min-height:36px;font-size:12px;border:1px solid #344b61;background:#192b3c;color:#e5effa}#za-save,#auto-zone-dialog button[onclick="azSave(true)"]{background:#38bdf8!important;color:#082032!important;font-weight:750;width:100%;margin:12px 0 8px;min-height:44px!important}#za-list{max-height:200px;overflow:auto}#za-list p{padding:10px 12px;background:#142331;border-radius:10px;font-size:12px;overflow-wrap:anywhere}#za-dialog h3{margin-top:20px;font-size:14px}#za-status,#az-status,#za-tg-status,#az-tg-status{font-size:12px;color:#9db3c9;overflow-wrap:anywhere} .alert-connection{padding:12px;background:#142331;border:1px solid #30465b;border-radius:12px;display:flex;flex-wrap:wrap;gap:6px}.alert-connection button:first-child{background:#1678a6!important}.alert-connection[hidden]{display:none!important}
+</style><dialog id="za-dialog" style="margin:auto;width:min(92vw,560px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Zone Alert</h2><button type="button" class="alert-modal-x" aria-label="Close alert popup" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p id="za-title" style="margin:12px 0"></p><div id="za-choices" style="display:grid;gap:10px"></div><p id="za-zone-help" style="margin:12px 0">Other timeframes appear when their scanner results are loaded.</p><label>Trigger<select id="za-trigger" class="universe-dropdown" onchange="zaMode()"><option value="touch">Price enters zone</option><option value="near">Within 1% or inside zone</option><option value="above">Custom price — at or above</option><option value="below">Custom price — at or below</option></select></label><div id="za-custom"><label>Stock symbol<input id="za-symbol" class="search-box" placeholder="BEL"></label><label>Enter your target price (₹)<input id="za-price" class="search-box" placeholder="e.g. 400.50" inputmode="decimal" type="number" min="0.01" step="0.01"></label></div><label>Delivery channel<select id="za-channel" class="universe-dropdown"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button type="button" class="filter-btn" onclick="tgConnect('za')">Connect Telegram</button> <button type="button" class="filter-btn" onclick="tgCheck('za')">Check connection</button> <button type="button" class="filter-btn" onclick="tgTest('za')">Test</button> <button type="button" class="filter-btn" onclick="tgDisconnect('za')">Disconnect</button></div><p id="za-tg-status" role="status"></p><label>WhatsApp number<input id="za-phone" class="search-box" placeholder="+91" type="tel"></label><p style="margin:12px 0"><label><input id="za-consent" type="checkbox"> I consent to alerts on my own account.</label></p><button class="filter-btn" type="button" id="za-save" onclick="zaSave()">Create Alert</button> <p id="za-status" role="status" style="margin:12px 0"></p><div id="za-list" hidden></div></dialog><script>
+const za=id=>document.getElementById('za-'+id); let zaRows=[];
+async function zaReq(data){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);try{const r=await fetch('/api/zone-whatsapp',{credentials:'same-origin',signal:controller.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify(data)})});let j;try{j=await r.json()}catch(e){throw Error('Server returned HTTP '+r.status+' — check server logs or log in again');}if(!r.ok)throw Error(j.message||'Request failed: HTTP '+r.status);return j;}catch(e){if(e.name==='AbortError')throw Error('Request timed out. Check My Alerts before retrying.');throw e;}finally{clearTimeout(timer);}}
+async function zaList(){const d=await zaReq();za('list').replaceChildren(...d.alerts.filter(a=>a.status==='armed').map(a=>{const p=document.createElement('p');p.style.margin='8px 0';p.textContent=`${a.symbol} | ${a.tf==='price'?`Target ₹${a.low} (${a.trigger})`:`${a.tf} | ${a.bias} | ${a.low}–${a.high}`} | ${a.status} `;if(a.status==='armed'){const b=document.createElement('button');b.className='filter-btn';b.textContent='Cancel';b.onclick=async()=>{try{await zaReq({cancel:a.id});await zaList()}catch(e){za('status').textContent=e.message}};p.append(b)}return p}));if(!d.configured)za('status').textContent+=(za('status').textContent?' — ':'')+'Notification API or worker not configured';}
+function zoneAlertOpen(i){const z=rawZonesData[i];if(!z)return;zaRows=[{...z,tf:currentZoneTF}];for(const tf of CONFLUENCE_TFS){if(tf===currentZoneTF)continue;const c=zoneResponseCache.get(`${currentUniverse}:${tf}`);if(c&&Date.now()-c.savedAt<ZONE_RESPONSE_TTL_MS)for(const x of c.data)if(x.symbol===z.symbol&&x.bias===z.bias)zaRows.push({...x,tf});}za('title').textContent=z.symbol+' — '+z.bias;za('symbol').value=z.symbol;za('price').value='';za('trigger').value='touch';zaMode();za('choices').replaceChildren(...zaRows.map((x,i)=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.value=i;c.checked=i===0;l.append(c,` ${CONFLUENCE_NAMES[x.tf]||x.tf} | ₹${Math.min(x.proximal,x.distal)}–₹${Math.max(x.proximal,x.distal)}`);return l}));za('consent').checked=false;za('status').textContent='';za('dialog').showModal();tgToggle('za');zaList().catch(e=>za('status').textContent=e.message);}
+function zaMode(){const custom=["above","below"].includes(za("trigger").value);za("custom").style.display=custom?"grid":"none";za("choices").style.display=custom?"none":"grid";za("zone-help").style.display=custom?"none":"";}
+function customPriceOpen(){zaRows=[];za('choices').replaceChildren();za('title').textContent='Custom stock price alert — enter your own target';za('symbol').value='';za('price').value='';za('trigger').value='above';zaMode();za('channel').value='telegram';tgToggle('za');za('consent').checked=false;za('status').textContent='';za('dialog').showModal();tgToggle('za');zaList().catch(e=>za('status').textContent=e.message);}
+async function zaSave(){const btn=document.getElementById('za-save');if(btn.disabled)return;const status=za('status');status.setAttribute('role','status');status.style.color='var(--strong-text)';const trigger=za('trigger').value,phone=za('phone').value.trim(),symbol=za('symbol').value.trim().toUpperCase(),price=Number(za('price').value),zones=[...za('choices').querySelectorAll('input:checked')].map(c=>zaRows[Number(c.value)]);if(za('channel').value==='whatsapp'&&!/^[1-9][0-9]{9,14}$/.test(phone.replace(/[ +()-]/g,''))){status.textContent='Enter a valid WhatsApp mobile number.';return;}if(!za('consent').checked){status.textContent='Please tick alert consent.';return;}if(['above','below'].includes(trigger)?(!symbol||!Number.isFinite(price)||price<=0):!zones.length){status.textContent='Select a zone or enter a valid stock and target price.';return;}btn.disabled=true;btn.textContent='Saving alert…';status.textContent='Saving your alert…';try{const d=await zaReq({zones,symbol,price,phone,channel:za('channel').value,consent:true,trigger});status.textContent=d.message||'Alert saved';try{await zaList();}catch(e){status.textContent=(d.message||'Alert saved')+' — list refresh failed: '+e.message;}}catch(e){status.textContent=e.message;status.style.color='var(--red)';}finally{btn.disabled=false;btn.textContent='Create Alert';}}
+
+</script><dialog id="auto-zone-dialog" style="margin:auto;width:min(92vw,520px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Automatic Zone Alerts</h2><button type="button" class="alert-modal-x" aria-label="Close alert popup" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p style="margin:12px 0">Monitor all F&amp;O stocks automatically during market hours. Only the nearest valid demand and supply zone per stock across selected timeframes is monitored. Wick distance is measured from the distal price; broken zones are excluded based on current price. Maximum 20 alert attempts per day.</p><div style="display:grid;gap:12px"><div id="az-bias"><label><input type="checkbox" value="DEMAND" checked> Demand</label> <label><input type="checkbox" value="SUPPLY" checked> Supply</label></div><div id="az-tfs" style="display:grid;gap:6px"><label><input type="checkbox" value="day" checked> Daily</label><label><input type="checkbox" value="week" checked> Weekly</label><label><input type="checkbox" value="month"> Monthly</label><label><input type="checkbox" value="quarter" checked> Quarterly</label><label><input type="checkbox" value="halfyear"> Half-yearly</label></div><label>Distance<select id="az-distance" class="universe-dropdown"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select> %</label><label>Reference level<select id="az-edge" class="universe-dropdown"><option value="proximal">Proximal (early alert)</option><option value="distal" selected>Distal / wick</option></select></label><label><input type="checkbox" id="az-tested"> Include tested (1×) zones; fresh always included</label><label>Delivery channel<select id="az-channel" class="universe-dropdown"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button type="button" class="filter-btn" onclick="tgConnect('az')">Connect Telegram</button> <button type="button" class="filter-btn" onclick="tgCheck('az')">Check connection</button> <button type="button" class="filter-btn" onclick="tgTest('az')">Test</button> <button type="button" class="filter-btn" onclick="tgDisconnect('az')">Disconnect</button></div><p id="az-tg-status" role="status"></p><label>WhatsApp number<input id="az-phone" type="tel" class="search-box" placeholder="+91"></label><label><input type="checkbox" id="az-consent"> I consent to alerts on my own account</label><div id="az-status" role="status" aria-live="polite" style="padding:12px;border:1px solid #344b61;border-radius:10px;position:sticky;bottom:0;background:#101b26"></div><div><button type="button" id="az-enable" class="filter-btn" onclick="azSave(true)">Activate / Save</button> <button type="button" id="az-disable" class="filter-btn" onclick="azSave(false)">Disable</button></div></div></dialog>
+<script>
+const az=id=>document.getElementById('az-'+id);
+async function azRequest(data){const r=await fetch('/api/auto-zone-alerts',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000),...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify(data)})});let j;try{j=await r.json()}catch(e){throw Error('Alert service unavailable (HTTP '+r.status+'). Check server and sign in again.')}if(!r.ok)throw Error(j.message||'Request failed');return j;}
+function azMessage(msg,color){az('status').textContent=msg;az('status').style.color=color;}
+function azStatus(d){const active=d.settings.enabled;azMessage(active?(d.configured?'ACTIVE — settings saved; monitoring after zone scan':'ACTIVE — saved, but delivery is not configured'):'DISABLED',active&&d.configured?'#2ecc71':'#fbbf24');az('enable').textContent=active?'Update active settings':'Activate / Save';az('disable').disabled=!active;}
+function azBusy(b){az('enable').disabled=b;az('disable').disabled=b;}
+async function azOpen(){document.getElementById('auto-zone-dialog').showModal();azBusy(true);azMessage('Loading saved settings…','#9db3c9');try{const d=await azRequest();const s=d.settings;const phone=s.phone||'';az('channel').value=phone.startsWith('T')||!phone?'telegram':'whatsapp';az('phone').value=phone.startsWith('T')?'':phone;tgToggle('az');az('distance').value=s.distance;az('edge').value=s.edge;az('tested').checked=s.tested;az('consent').checked=!!s.enabled;for(const [id,values] of [['bias',s.biases],['tfs',s.tfs]])az(id).querySelectorAll('input').forEach(x=>x.checked=values.includes(x.value));azBusy(false);azStatus(d);if(az('channel').value==='telegram')tgCheck('az');}catch(e){azBusy(false);azMessage(e.message,'#ff7777');}}
+async function azSave(enabled){const selected=id=>Array.from(az(id).querySelectorAll('input:checked'),x=>x.value);const data={enabled,channel:az('channel').value,phone:az('phone').value,biases:selected('bias'),tfs:selected('tfs'),distance:Number(az('distance').value),edge:az('edge').value,tested:az('tested').checked,consent:az('consent').checked};azBusy(true);azMessage('Saving settings…','#9db3c9');try{if(enabled){if(!data.biases.length||!data.tfs.length)throw Error('Select at least one zone type and timeframe');if(!data.consent)throw Error('Tick the consent checkbox first');if(data.channel==='telegram'){const t=await tgReq();if(!t.connected)throw Error('Connect Telegram and press Start first');}}const d=await azRequest(data);azBusy(false);azStatus(d);}catch(e){azBusy(false);azMessage(e.message,'#ff7777');}}
+</script>
+<script>
+async function tgReq(action){const r=await fetch('/api/telegram-link',action?{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify({action})}:{});let j;try{j=await r.json()}catch(e){throw Error('Telegram service unavailable (HTTP '+r.status+'). Check server version and sign in again.')}if(!r.ok)throw Error(j.message||'Telegram request failed');return j;}
+function tgStatus(p,msg){document.getElementById(p+'-tg-status').textContent=msg;}
+async function tgConnect(p){try{const d=await tgReq('connect');const a=document.createElement('a');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Open Telegram bot and press Start';const el=document.getElementById(p+'-tg-status');el.replaceChildren(a); }catch(e){tgStatus(p,e.message)}}
+async function tgCheck(p){try{const d=await tgReq();tgStatus(p,d.connected?'Telegram connected':d.configured?'Not connected — open bot and press Start':'Telegram bot not configured');}catch(e){tgStatus(p,e.message)}}
+async function tgTest(p){try{tgStatus(p,(await tgReq('test')).message)}catch(e){tgStatus(p,e.message)}}
+async function tgDisconnect(p){try{await tgReq('disconnect');tgStatus(p,'Disconnected — Telegram alerts paused')}catch(e){tgStatus(p,e.message)}}
+function tgToggle(p){const telegram=document.getElementById(p+'-channel').value==='telegram';document.getElementById(p+'-phone').closest('label').style.display=telegram?'none':'';const status=document.getElementById(p+'-tg-status');status.previousElementSibling.hidden=!telegram;status.hidden=!telegram;}
+for(const p of ['za','az']){document.getElementById(p+'-channel').addEventListener('change',()=>tgToggle(p));tgToggle(p);}
+</script><dialog id="history-dialog" style="margin:auto;width:min(94vw,820px);max-height:85vh;overflow:auto;background:#101b26;color:#e8f0fa;border:1px solid #304256;border-radius:20px;padding:24px"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Alerts History</h2><button type="button" class="alert-modal-x" aria-label="Close alerts history" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p style="opacity:.7;margin:12px 0">Manage saved alerts and review notification attempts.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><select id="history-filter" class="universe-dropdown" onchange="historyRender()"><option value="all">All saved alerts</option><option value="armed">Active</option><option value="accepted">Triggered / accepted</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option><option value="delivery">Notification history</option></select><button class="filter-btn" onclick="historyLoad()">Refresh</button></div><p id="history-status" role="status"></p><div id="history-rows" style="display:grid;gap:10px;margin-top:16px"></div></dialog><script>
+let historyAlerts=[],historyDeliveries=[];
+function historyOpen(){document.getElementById('history-dialog').showModal();historyLoad();}
+async function historyLoad(){const st=document.getElementById('history-status');st.textContent='Loading…';try{const a=await zaReq();historyAlerts=a.alerts;historyDeliveries=[];historyRender();const r=await fetch('/api/alert-history');if(!r.ok)throw Error('Notification history unavailable');historyDeliveries=(await r.json()).deliveries;historyRender();st.textContent='';}catch(e){st.textContent=e.message;}}
+function historyRender(){const f=document.getElementById('history-filter').value,root=document.getElementById('history-rows');root.replaceChildren();const rows=f==='delivery'?historyDeliveries:historyAlerts.filter(a=>f==='all'||a.status===f);for(const a of rows){const card=document.createElement('div');card.style.cssText='border:1px solid #304256;border-radius:12px;padding:14px;display:grid;gap:8px';const head=document.createElement('strong');head.textContent=(a.symbol||'Notification')+' · '+(a.status==='accepted'?'Accepted by provider':a.status==='armed'?'Active':a.status);const detail=document.createElement('div');detail.textContent=f==='delivery'?[a.timestamp,a.channel,a.kind,a.detail].filter(Boolean).join(' | '):a.tf==='price'?`Target ₹${a.low} · ${a.trigger}`:`${a.tf} · ${a.bias} · ₹${a.low}–₹${a.high}`;card.append(head,detail);if(f!=='delivery'&&a.status==='armed'){const b=document.createElement('button');b.className='filter-btn';b.textContent='Cancel alert';b.onclick=async()=>{try{await zaReq({cancel:a.id});await historyLoad()}catch(e){document.getElementById('history-status').textContent=e.message}};card.append(b);}root.append(card);}if(!rows.length)root.textContent='No alerts in this category.';}
+</script></body></html>

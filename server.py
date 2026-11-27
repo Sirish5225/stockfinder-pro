@@ -158,7 +158,7 @@ def current_user():
         revoked=False).first()
     if not record or record.expires_at <= datetime.utcnow():
         return None
-    return user
+    return user if email_allowed(user.email) else None
 
 def is_admin(user):
     """Admin access requires a validated device login and configured account."""
@@ -168,9 +168,35 @@ def is_admin(user):
     return bool(admin_email and user.email.strip().lower() == admin_email)
 
 
+class InviteEmail(db.Model):
+    email = db.Column(db.String(120), primary_key=True)
+    allowed = db.Column(db.Boolean, nullable=False, default=True)
+
+class AccessSetting(db.Model):
+    key = db.Column(db.String(32), primary_key=True)
+    enabled = db.Column(db.Boolean, nullable=False, default=False)
+
+INITIAL_INVITES = frozenset({'p.durgasankar999@gmail.com','rjithendra7@gmail.com'})
+PRIVATE_MESSAGE = 'StockFinder Pro is currently available to invited users only.'
+
+def access_setting(key):
+    row = db.session.get(AccessSetting,key)
+    return bool(row and row.enabled)
+
+def email_allowed(email):
+    email = email.strip().lower()
+    if email and email == os.getenv('STOCKFINDER_ADMIN_EMAIL','').strip().lower(): return True
+    row = db.session.get(InviteEmail,email)
+    if row is not None: return row.allowed
+    return email in INITIAL_INVITES or access_setting('public')
+
+def beta_access(user):
+    return bool(user and not access_setting('public') and email_allowed(user.email))
+
 def active_subscription(user):
-    if not user:
+    if not user or not email_allowed(user.email):
         return False
+    if beta_access(user): return True
     # Personal administrator has lifetime access, without creating a fake paid subscription.
     if is_admin(user):
         return True
@@ -247,7 +273,7 @@ def wa_settings():
 
 def wa_eligible(u):
     sub=Subscription.query.filter_by(user_id=u.id).first()
-    return is_admin(u) or bool(sub and sub.expires_at>datetime.utcnow())
+    return email_allowed(u.email) and (beta_access(u) or is_admin(u) or bool(sub and sub.expires_at>datetime.utcnow()))
 
 def wa_deliver(pref, kind, symbol, detail, event):
     day=datetime.now(pytz.timezone('Asia/Kolkata')).date().isoformat()
@@ -2084,7 +2110,7 @@ def signup():
         
         chosen_plan = request.form.get('plan') or session.get('selected_plan')
         establish_device_login(new_user)
-        return redirect(url_for('landing_page') + '#pricing')
+        return redirect(url_for('terminal_app')) if active_subscription(new_user) else redirect(url_for('landing_page') + '#pricing')
     selected = request.args.get('plan', '')
     if selected in PLAN_DETAILS: session['selected_plan'] = selected
     else: session.pop('selected_plan', None)
@@ -2527,32 +2553,66 @@ def prevent_auth_page_caching(response):
         response.headers['Expires'] = '0'
     return response
 
-# Private access on the Render hostname only. Existing subscriptions still apply.
-RENDER_PRIVATE_EMAILS = frozenset({"p.durgasankar999@gmail.com", "rjithendra7@gmail.com"})
-
+# Persistent invite-only access, independent of hostname.
 @app.before_request
-def restrict_render_private_access():
-    if request.host.split(':')[0].lower().rstrip('.') != 'stockfinder-pro.onrender.com':
+def restrict_private_access():
+    path = request.path
+    if path in ('/', '/landing-hero.png', '/healthz', '/logout'):
         return None
-    if request.path == '/healthz' and request.method in ('GET', 'HEAD'):
-        return 'OK', 200
+    if path == '/checkout' and not access_setting('payments'):
+        return 'Payments are temporarily disabled during private beta.', 503
+    if path == '/api/payment/verify':
+        # Preserve verification of previously created orders.
+        pass
+    if path in ('/login', '/signup', '/forgot-password', '/verify-otp', '/reset-password'):
+        if request.method == 'POST' and path in ('/login', '/signup', '/forgot-password'):
+            if not email_allowed(request.form.get('email', '')):
+                return render_template_string(LOGIN_PAGE_HTML if path == '/login' else SIGNUP_PAGE_HTML, error=PRIVATE_MESSAGE), 403
+        return None
     user = current_user()
-    if user and user.email.strip().lower() in RENDER_PRIVATE_EMAILS:
-        return None
-    if request.path == '/' and request.method in ('GET', 'HEAD'):
-    return None
-    if request.path == '/login':
-        if request.method == 'GET':
-            return None
-        if request.method == 'POST' and request.form.get('email', '').strip().lower() in RENDER_PRIVATE_EMAILS:
-            return None
-    if request.path == '/logout':
-        return None
-    return ("<html><head><title>Under Maintenance</title></head>"
-            "<body style='background:#080c14;color:white;text-align:center;padding:15vh 20px;font-family:Arial'>"
-            "<h1 style='color:#f39c12'>STOCKFINDER PRO</h1><h2>Under Maintenance</h2>"
-            "<p>Our platform is temporarily under maintenance. Please try again later.</p>"
-            "</body></html>", 503, {'Cache-Control': 'no-store'})
+    if user and not email_allowed(user.email):
+        return jsonify(message=PRIVATE_MESSAGE), 403
+    if not user and not access_setting('public') and path != '/admin/access':
+        if path.startswith('/api/'):
+            return jsonify(message='Login required'), 401
+        return redirect(url_for('login_page'))
+
+@app.route('/admin/access-status')
+def access_status():
+    return jsonify(admin=is_admin(current_user()))
+
+@app.route('/admin/access', methods=['GET','POST'])
+def manage_access():
+    if not is_admin(current_user()):
+        abort(403)
+    if 'access_csrf' not in session:
+        session['access_csrf'] = secrets.token_urlsafe(32)
+    if request.method == 'POST':
+        if not hmac.compare_digest(session['access_csrf'], request.form.get('csrf','')):
+            abort(403)
+        action = request.form.get('action')
+        email = request.form.get('email','').strip().lower()
+        if action in ('add','remove'):
+            if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email) or len(email)>120:
+                abort(400)
+            row = db.session.get(InviteEmail,email)
+            if not row:
+                row = InviteEmail(email=email); db.session.add(row)
+            row.allowed = action == 'add'
+            if action == 'remove':
+                u = User.query.filter_by(email=email).first()
+                if u: DeviceLogin.query.filter_by(user_id=u.id).update({'revoked':True})
+        elif action in ('public','payments'):
+            row = db.session.get(AccessSetting,action)
+            if not row:
+                row = AccessSetting(key=action); db.session.add(row)
+            row.enabled = request.form.get('enabled') == '1'
+        else: abort(400)
+        db.session.commit()
+        return redirect(url_for('manage_access'))
+    emails = {e: True for e in INITIAL_INVITES}
+    emails.update({r.email:r.allowed for r in InviteEmail.query.all()})
+    return render_template_string('''<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title><style>body{background:#080f16;color:#eee;font:16px Arial;max-width:760px;margin:40px auto;padding:20px}section{background:#14232c;padding:20px;margin:16px 0;border-radius:12px}input,button,select{padding:10px;margin:5px;border-radius:6px}button{background:#ffad32;cursor:pointer}a{color:#ffad32}form{display:inline-block}</style><a href="/terminal">← Screener</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section>''', csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
 
 @app.before_request
 def protect_market_apis():

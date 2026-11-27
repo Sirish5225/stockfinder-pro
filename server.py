@@ -164,7 +164,7 @@ def is_admin(user):
     """Admin access requires a validated device login and configured account."""
     if user is None:
         return False
-    admin_email = os.getenv('STOCKFINDER_ADMIN_EMAIL', '').strip().lower()
+    admin_email = os.getenv('STOCKFINDER_ADMIN_EMAIL', 'rjithendra7@gmail.com').strip().lower()
     return bool(admin_email and user.email.strip().lower() == admin_email)
 
 
@@ -185,7 +185,7 @@ def access_setting(key):
 
 def email_allowed(email):
     email = email.strip().lower()
-    if email and email == os.getenv('STOCKFINDER_ADMIN_EMAIL','').strip().lower(): return True
+    if email and email == os.getenv('STOCKFINDER_ADMIN_EMAIL','rjithendra7@gmail.com').strip().lower(): return True
     row = db.session.get(InviteEmail,email)
     if row is not None: return row.allowed
     return email in INITIAL_INVITES or access_setting('public')
@@ -2110,6 +2110,7 @@ def signup():
         
         chosen_plan = request.form.get('plan') or session.get('selected_plan')
         establish_device_login(new_user)
+        if is_admin(new_user): return redirect(url_for('admin_console'))
         return redirect(url_for('terminal_app')) if active_subscription(new_user) else redirect(url_for('landing_page') + '#pricing')
     selected = request.args.get('plan', '')
     if selected in PLAN_DETAILS: session['selected_plan'] = selected
@@ -2134,6 +2135,7 @@ def login_page():
             if password_match:
                 chosen_plan = session.get('selected_plan', 'monthly')
                 establish_device_login(user)
+                if is_admin(user): return redirect(url_for('admin_console'))
                 return redirect(url_for('terminal_app')) if active_subscription(user) else redirect(url_for('landing_page') + '#pricing')
             
         return render_template_string(LOGIN_PAGE_HTML, error="Invalid email or password!")
@@ -2559,6 +2561,8 @@ def restrict_private_access():
     path = request.path
     if path in ('/', '/landing-hero.png', '/healthz', '/logout'):
         return None
+    if path in ('/account','/account/profile','/account/subscription','/account/billing','/checkout') and is_admin(current_user()):
+        return redirect(url_for('admin_console'))
     if path == '/checkout' and not access_setting('payments'):
         return 'Payments are temporarily disabled during private beta.', 503
     if path == '/api/payment/verify':
@@ -2576,6 +2580,17 @@ def restrict_private_access():
         if path.startswith('/api/'):
             return jsonify(message='Login required'), 401
         return redirect(url_for('login_page'))
+
+@app.route('/admin')
+def admin_console():
+    user = current_user()
+    if not is_admin(user): abort(403)
+    users = User.query.order_by(User.created_at.desc()).all()
+    subs = Subscription.query.filter(Subscription.expires_at > datetime.utcnow()).all()
+    payments = Payment.query.order_by(Payment.created_at.desc()).all()
+    active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
+    paid = [p for p in payments if p.status in ('paid','captured','success')]
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td></tr>{% endfor %}</table></div></section><section class="card"><h2>Active subscriptions</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Plan</th><th>Expiry (UTC)</th></tr>{% for r in subs %}<tr><td>{{r.user_id}}</td><td>{{r.plan}}</td><td>{{r.expires_at}}</td></tr>{% else %}<tr><td colspan="3">No active paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Amount</th><th>Status</th></tr>{% for p in payments[:100] %}<tr><td>{{p.user_id}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td></tr>{% else %}<tr><td colspan="3">No payments</td></tr>{% endfor %}</table></div></section><section class="card"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main></body></html>''',css=ACCOUNT_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Users with valid sessions',len(active_ids)),('Active subscriptions',len(subs)),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
 
 @app.route('/admin/access-status')
 def access_status():
@@ -2612,7 +2627,7 @@ def manage_access():
         return redirect(url_for('manage_access'))
     emails = {e: True for e in INITIAL_INVITES}
     emails.update({r.email:r.allowed for r in InviteEmail.query.all()})
-    return render_template_string('''<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title><style>body{background:#080f16;color:#eee;font:16px Arial;max-width:760px;margin:40px auto;padding:20px}section{background:#14232c;padding:20px;margin:16px 0;border-radius:12px}input,button,select{padding:10px;margin:5px;border-radius:6px}button{background:#ffad32;cursor:pointer}a{color:#ffad32}form{display:inline-block}</style><a href="/terminal">← Screener</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section>''', csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
+    return render_template_string('''<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title><style>body{background:#080f16;color:#eee;font:16px Arial;max-width:760px;margin:40px auto;padding:20px}section{background:#14232c;padding:20px;margin:16px 0;border-radius:12px}input,button,select{padding:10px;margin:5px;border-radius:6px}button{background:#ffad32;cursor:pointer}a{color:#ffad32}form{display:inline-block}</style><a href="/admin">← Administrator Console</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section>''', csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
 
 @app.before_request
 def protect_market_apis():

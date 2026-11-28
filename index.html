@@ -10,7 +10,7 @@
   
   <script>
     const savedTheme = localStorage.getItem('theme');
-    if (['light','ocean','amoled'].includes(savedTheme)) document.documentElement.setAttribute('data-theme', savedTheme);
+    if (['dark','light','ocean','amoled'].includes(savedTheme)) document.documentElement.setAttribute('data-theme', savedTheme);
   </script>
 
   <style>
@@ -33,7 +33,7 @@
       --glass-border: 1px solid rgba(0, 0, 0, 0.08);
     }
     [data-theme="ocean"] { --bg:#061e32;--panel:#0d2d47;--sidebar-bg:#061a2b;--ticker-bg:#061a2b;--th-bg:#0c2c45;--primary:#44c9ff;--border:#216389;--hover-bg:#123c5b;--strong-text:#edfaff;--text:#b5d5e8;--input-bg:#0a2a43;--glass-border:1px solid #216389; }
-    [data-theme="amoled"] { --bg:#000;--panel:#090909;--sidebar-bg:#000;--ticker-bg:#000;--th-bg:#080808;--primary:#ffb342;--border:#303030;--hover-bg:#171717;--strong-text:#fff;--text:#c4c4c4;--input-bg:#0b0b0b;--glass-border:1px solid #303030; }
+    [data-theme="amoled"] { --bg:#000;--panel:#090909;--sidebar-bg:#000;--ticker-bg:#000;--th-bg:#080808;--primary:#bfc5ce;--border:#303030;--hover-bg:#171717;--strong-text:#fff;--text:#c4c4c4;--input-bg:#0b0b0b;--glass-border:1px solid #303030; }
     [data-theme="ocean"] body {background:#061e32!important;}
     [data-theme="amoled"] body {background:#000!important;}
     [data-theme="ocean"] .sidebar,[data-theme="ocean"] .panel,[data-theme="ocean"] .toolbar,[data-theme="ocean"] .table-container {background:#0d2d47!important;border-color:#216389!important;}
@@ -306,7 +306,7 @@ body::after {content:"";position:fixed;inset:0;pointer-events:none;z-index:0;bac
 @keyframes sf-tab-reveal{0%,65%{opacity:1}100%{opacity:0}}
 
 /* === StockFinder Pro: unified Trading Terminal theme (landing/login palette) === */
-:root:not([data-theme="light"]){
+:root:is(:not([data-theme]),[data-theme="dark"]){
  --bg:#070d12;--panel:#101b23;--border:#26343e;--text:#c3d0d8;
  --muted:#93a5b1;--green:#20cf83;--red:#ff5a65;--primary:#f6aa2a;
  --sidebar-bg:#081017;--ticker-bg:#081017;--th-bg:#14232c;
@@ -315,47 +315,47 @@ body::after {content:"";position:fixed;inset:0;pointer-events:none;z-index:0;bac
  --glass-shadow:0 12px 36px rgba(0,0,0,.25);
  --glass-border:1px solid #26343e;
 }
-:root:not([data-theme="light"]) body{
+:root:is(:not([data-theme]),[data-theme="dark"]) body{
  background:radial-gradient(ellipse at 85% 5%,rgba(19,54,46,.52),transparent 43%),#070d12;
 }
-:root:not([data-theme="light"]) body::before{
+:root:is(:not([data-theme]),[data-theme="dark"]) body::before{
  background-image:linear-gradient(to right,rgba(71,110,115,.035) 1px,transparent 1px),linear-gradient(to bottom,rgba(71,110,115,.035) 1px,transparent 1px);
  background-size:52px 52px;animation:none;
 }
-:root:not([data-theme="light"]) body::after{
+:root:is(:not([data-theme]),[data-theme="dark"]) body::after{
  background:radial-gradient(460px circle at var(--sf-mouse-x,50%) var(--sf-mouse-y,40%),rgba(32,207,131,.043),transparent 75%);
 }
-:root:not([data-theme="light"]) .sidebar{background:#081017;border-right:1px solid #26343e;box-shadow:none;}
-:root:not([data-theme="light"]) .brand{color:#eef4f7;font-family:'Plus Jakarta Sans',sans-serif;letter-spacing:-.65px;text-shadow:none;}
-:root:not([data-theme="light"]) .brand .dot{background:#20cf83;box-shadow:0 0 0 4px rgba(32,207,131,.09);}
-:root:not([data-theme="light"]) .panel,
-:root:not([data-theme="light"]) .kpi-card,
-:root:not([data-theme="light"]) .movers-panel,
-:root:not([data-theme="light"]) .toolbar,
-:root:not([data-theme="light"]) .table-container{
+:root:is(:not([data-theme]),[data-theme="dark"]) .sidebar{background:#081017;border-right:1px solid #26343e;box-shadow:none;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .brand{color:#eef4f7;font-family:'Plus Jakarta Sans',sans-serif;letter-spacing:-.65px;text-shadow:none;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .brand .dot{background:#20cf83;box-shadow:0 0 0 4px rgba(32,207,131,.09);}
+:root:is(:not([data-theme]),[data-theme="dark"]) .panel,
+:root:is(:not([data-theme]),[data-theme="dark"]) .kpi-card,
+:root:is(:not([data-theme]),[data-theme="dark"]) .movers-panel,
+:root:is(:not([data-theme]),[data-theme="dark"]) .toolbar,
+:root:is(:not([data-theme]),[data-theme="dark"]) .table-container{
  background:linear-gradient(145deg,#14212a,#0c151c);border:1px solid #26343e;
  box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
 }
-:root:not([data-theme="light"]) .panel:hover,
-:root:not([data-theme="light"]) .toolbar:hover{border-color:#40515c;}
-:root:not([data-theme="light"]) .kpi-card:hover{border-color:#a06b21!important;box-shadow:0 12px 28px #0005;}
-:root:not([data-theme="light"]) .nav-btn.active{
+:root:is(:not([data-theme]),[data-theme="dark"]) .panel:hover,
+:root:is(:not([data-theme]),[data-theme="dark"]) .toolbar:hover{border-color:#40515c;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .kpi-card:hover{border-color:#a06b21!important;box-shadow:0 12px 28px #0005;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .nav-btn.active{
  background:rgba(246,170,42,.11);color:#ffc45c;border:1px solid #8c642b;
  box-shadow:inset 3px 0 0 #f6aa2a;
 }
-:root:not([data-theme="light"]) .filter-btn.active{
+:root:is(:not([data-theme]),[data-theme="dark"]) .filter-btn.active{
  background:#463417;color:#ffbf53;border:1px solid #9a681b;box-shadow:none;
 }
-:root:not([data-theme="light"]) .filter-btn:hover,
-:root:not([data-theme="light"]) .search-box:focus{box-shadow:none;border-color:#b88131;}
-:root:not([data-theme="light"]) .ticker-item{border-right:1px solid #26343e;}
-:root:not([data-theme="light"]) .sf-line-track{background:#3d321f;}
-:root:not([data-theme="light"]) .sf-line-track::after{background:linear-gradient(90deg,transparent,#f6aa2a,#ffdc8a,transparent);box-shadow:none;}
-:root:not([data-theme="light"]) .sf-skeleton{background:linear-gradient(90deg,#182630,#30404b,#182630);background-size:220% 100%;}
-:root:not([data-theme="light"]) .sf-tab-transition{background:#070d12;}
-:root:not([data-theme="light"]) input,
-:root:not([data-theme="light"]) select{accent-color:#f6aa2a;}
-@media(max-width:700px){:root:not([data-theme="light"]) .sidebar{background:#081017;}}
+:root:is(:not([data-theme]),[data-theme="dark"]) .filter-btn:hover,
+:root:is(:not([data-theme]),[data-theme="dark"]) .search-box:focus{box-shadow:none;border-color:#b88131;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .ticker-item{border-right:1px solid #26343e;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .sf-line-track{background:#3d321f;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .sf-line-track::after{background:linear-gradient(90deg,transparent,#f6aa2a,#ffdc8a,transparent);box-shadow:none;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .sf-skeleton{background:linear-gradient(90deg,#182630,#30404b,#182630);background-size:220% 100%;}
+:root:is(:not([data-theme]),[data-theme="dark"]) .sf-tab-transition{background:#070d12;}
+:root:is(:not([data-theme]),[data-theme="dark"]) input,
+:root:is(:not([data-theme]),[data-theme="dark"]) select{accent-color:#f6aa2a;}
+@media(max-width:700px){:root:is(:not([data-theme]),[data-theme="dark"]) .sidebar{background:#081017;}}
 
 
 
@@ -542,10 +542,10 @@ body::after {content:"";position:fixed;inset:0;pointer-events:none;z-index:0;bac
 
 
 /* StockFinder Pro unified redesign / terminal polish */
-:root:not([data-theme="light"]){--bg:#070d12;--panel:#101b23;--border:#30414c;--primary:#f6aa2a;--green:#20cf83;--red:#ff5a65;--strong-text:#eef4f7;--muted:#93a5b1;--sidebar-bg:#081017}
-:root:not([data-theme="light"]) .market-ticker-container{background:#081017!important;border-bottom:1px solid #30414c;box-shadow:none}
-:root:not([data-theme="light"]) .panel,:root:not([data-theme="light"]) .toolbar,:root:not([data-theme="light"]) .kpi-card,:root:not([data-theme="light"]) .movers-panel,:root:not([data-theme="light"]) .table-container{background:linear-gradient(145deg,#14232c,#0c151c);border-color:#30414c;border-radius:13px}
-:root:not([data-theme="light"]) .sidebar{border-right:1px solid #30414c}.brand{letter-spacing:-.6px}.nav-btn{border-radius:9px}.kpi-card{position:relative;overflow:hidden}.kpi-card:before{content:'';position:absolute;inset:0 0 auto;height:2px;background:linear-gradient(90deg,transparent,#f6aa2a55,transparent)}.panel h3{letter-spacing:-.25px}button,input,select{font-family:inherit}.filter-btn{min-height:34px}.filter-btn:focus-visible,.nav-btn:focus-visible,.hamburger-btn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+:root:is(:not([data-theme]),[data-theme="dark"]){--bg:#070d12;--panel:#101b23;--border:#30414c;--primary:#f6aa2a;--green:#20cf83;--red:#ff5a65;--strong-text:#eef4f7;--muted:#93a5b1;--sidebar-bg:#081017}
+:root:is(:not([data-theme]),[data-theme="dark"]) .market-ticker-container{background:#081017!important;border-bottom:1px solid #30414c;box-shadow:none}
+:root:is(:not([data-theme]),[data-theme="dark"]) .panel,:root:is(:not([data-theme]),[data-theme="dark"]) .toolbar,:root:is(:not([data-theme]),[data-theme="dark"]) .kpi-card,:root:is(:not([data-theme]),[data-theme="dark"]) .movers-panel,:root:is(:not([data-theme]),[data-theme="dark"]) .table-container{background:linear-gradient(145deg,#14232c,#0c151c);border-color:#30414c;border-radius:13px}
+:root:is(:not([data-theme]),[data-theme="dark"]) .sidebar{border-right:1px solid #30414c}.brand{letter-spacing:-.6px}.nav-btn{border-radius:9px}.kpi-card{position:relative;overflow:hidden}.kpi-card:before{content:'';position:absolute;inset:0 0 auto;height:2px;background:linear-gradient(90deg,transparent,#f6aa2a55,transparent)}.panel h3{letter-spacing:-.25px}button,input,select{font-family:inherit}.filter-btn{min-height:34px}.filter-btn:focus-visible,.nav-btn:focus-visible,.hamburger-btn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 @media(max-width:1024px){.sidebar.collapsed{margin-left:0;opacity:1;pointer-events:auto}.sidebar.open{transform:translateX(0)}.bottom-nav{padding-bottom:max(8px,env(safe-area-inset-bottom));min-height:58px}.main-wrapper{padding-bottom:calc(60px + env(safe-area-inset-bottom))}}
 @media(max-width:600px){main{padding:10px!important}.panel{padding:13px!important}.toolbar{padding:10px!important}.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.kpi-val{font-size:1.25rem}.sector-side-by-side{grid-template-columns:minmax(0,1fr)}.sector-treemap-grid{gap:5px}.sector-treemap-grid .treemap-tile{min-width:0;min-height:84px;padding:8px 5px}.tile-name{font-size:.64rem}.barchart-label{min-width:88px;width:88px;font-size:.66rem}.barchart-val{width:47px;min-width:47px}.table-container{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}.table-container table{min-width:740px}.movers-panel{height:280px}.filter-wrapper{flex-wrap:nowrap;overflow-x:auto;max-width:100%;padding-bottom:3px}.filter-btn{flex-shrink:0}.search-wrapper{width:100%}.search-box{width:100%}#smart-orb-container{grid-template-columns:1fr!important}}
 
@@ -557,7 +557,7 @@ body::after {content:"";position:fixed;inset:0;pointer-events:none;z-index:0;bac
 .sfp-account-nav .nav-btn{display:flex;align-items:center;text-decoration:none;width:100%;box-sizing:border-box;padding:12px 14px;color:var(--strong-text)}
 .sfp-account-nav .sfp-logout{border:1px dashed rgba(246,170,42,.5);color:var(--primary)}
 :root[data-theme="ocean"]{--bg:#071c2b;--panel:#0c2b41;--border:#245571;--primary:#40caff;--green:#25e0b1;--strong-text:#effaff;--muted:#a2bfd1;--sidebar-bg:#071b2b}
-:root[data-theme="amoled"]{--bg:#000;--panel:#080808;--border:#2d2d2d;--primary:#ffb342;--green:#20cf83;--strong-text:#f5f5f5;--muted:#a5a5a5;--sidebar-bg:#000}
+:root[data-theme="amoled"]{--bg:#000;--panel:#080808;--border:#2d2d2d;--primary:#bfc5ce;--green:#20cf83;--strong-text:#f5f5f5;--muted:#a5a5a5;--sidebar-bg:#000}
 :root[data-theme="amoled"] .panel,:root[data-theme="amoled"] .toolbar,:root[data-theme="amoled"] .kpi-card,:root[data-theme="amoled"] .movers-panel,:root[data-theme="amoled"] .table-container{background:#080808!important}
 :root[data-theme="ocean"] .panel,:root[data-theme="ocean"] .toolbar,:root[data-theme="ocean"] .kpi-card,:root[data-theme="ocean"] .movers-panel,:root[data-theme="ocean"] .table-container{background:#0c2b41!important}
 
@@ -1006,6 +1006,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       <button class="nav-btn" id="btn-sec" onclick="sfpNavigate('sec')" data-sfp-side="sec"><span style="font-size:1.1rem;">🥧</span> Sector Heatmap</button>
       <button class="nav-btn" id="btn-zones" onclick="sfpNavigate('zones')" data-sfp-side="zones"><span style="font-size:1.1rem;">🎯</span> D&S Zones</button>
       <button class="nav-btn" id="btn-watchlist" onclick="sfpNavigate('watchlist')" data-sfp-side="watchlist"><span style="font-size:1.1rem;">⭐</span> My Watchlist</button>
+      <a class="nav-btn" href="/journal"><span style="font-size:1.1rem;">▤</span> Trading Journal</a>
     </div>
     <div class="sfp-universe-section">
         <label style="font-size: 0.7rem; color: var(--muted); font-weight: 700; margin-bottom: 8px; display: block;">MARKET UNIVERSE</label>
@@ -1036,7 +1037,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
     <div class="market-ticker-container">
       <button class="hamburger-btn" onclick="toggleSidebar()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg></button>
       <div class="ticker-wrapper"><div class="market-ticker-track" id="tickerTrack"><div class="ticker-item"><span class="ticker-symbol" style="color:var(--muted);">Loading Sector Ticker...</span></div></div></div>
-      <button class="theme-btn" id="theme-icon-btn" onclick="toggleThemeBtn()">☀️</button>
+      <div id="theme-control"><div id="theme-swatches" inert role="group" aria-label="Terminal appearance"><button type="button" class="theme-swatch" data-mode="dark" aria-label="Color palette 1" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#101b23;--swatch-accent:#f6aa2a"><span aria-hidden="true"></span></button><button type="button" class="theme-swatch" data-mode="light" aria-label="Color palette 2" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#ffffff;--swatch-accent:#64748b"><span aria-hidden="true"></span></button><button type="button" class="theme-swatch" data-mode="ocean" aria-label="Color palette 3" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#0c2b41;--swatch-accent:#44c9ff"><span aria-hidden="true"></span></button><button type="button" class="theme-swatch" data-mode="amoled" aria-label="Color palette 4" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#000000;--swatch-accent:#bfc5ce"><span aria-hidden="true"></span></button></div><button type="button" id="theme-arrow" aria-label="Show color options" aria-expanded="false" aria-controls="theme-swatches" onclick="setThemeDrawer(this.getAttribute('aria-expanded')!=='true')"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg></button></div>
     </div>
     <!-- Dedicated Market Pulse row, below the existing sector ticker -->
     <div class="sfp-market-pulse" id="sfpMarketPulse" aria-label="Market indices and crude oil prices"><span class="sfp-pulse-time">Loading market prices…</span></div>
@@ -1120,18 +1121,18 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       <div id="view-pullback" style="display:none">
         <div class="panel">
           <div class="sfp-pullback-heading"><h3 style="color:var(--strong-text);margin:0">📈 Pullback Scanner</h3><button type="button" class="filter-btn sfp-pullback-back" onclick="sfpNavigate('stocks')" aria-label="Back to Live Screener">← Back to Screener</button></div>
-          <p style="font-size:.76rem;margin-bottom:16px">5-minute and 15-minute Swing / Candle Pullbacks. Strict impulse, retracement, VWAP rejection, ADX and market/sector alignment required. Completed candles only.</p>
+          <p style="font-size:.76rem;margin-bottom:16px">5-minute and 15-minute Swing Pullbacks: strong impulse, controlled retracement and prior swing breakout. Latest available session, completed candles only; VWAP and alignment are optional context.</p>
           <div class="toolbar" style="gap:10px">
             <label>Timeframe <select class="universe-dropdown" style="width:auto" id="pb-tf" onchange="fetchPullbacks(true)"><option value="5">5 Minutes</option><option value="15">15 Minutes</option></select></label>
-            <label>Setup <select class="universe-dropdown" style="width:auto" id="pb-pattern" onchange="renderPullbacks()"><option value="All">Both Types</option><option value="Swing Pullback">Swing Pullback</option><option value="Candle Pullback">Candle Pullback</option></select></label>
+            <label>Setup <select class="universe-dropdown" style="width:auto" id="pb-pattern" onchange="renderPullbacks()"><option value="Swing Pullback">Swing Pullback</option></select></label>
             <label>Direction <select class="universe-dropdown" style="width:auto" id="pb-direction" onchange="renderPullbacks()"><option value="All">All</option><option value="Bullish">Bullish</option><option value="Bearish">Bearish</option></select></label>
             <label>Momentum <select class="universe-dropdown" style="width:auto" id="pb-momentum" onchange="renderPullbacks()"><option value="All">All Momentum</option><option value="Strong">Strong</option><option value="Moderate">Moderate</option></select></label>
             <button class="filter-btn" onclick="fetchPullbacks(true)">↻ Refresh</button>
           </div>
           <div id="pb-status" style="font-size:.78rem;margin-bottom:10px;color:var(--muted)">Waiting for scan...</div>
           <div class="table-container" style="min-height:300px;max-height:calc(100vh - 350px)">
-            <table><thead><tr><th>Stock</th><th>Type</th><th>Signal</th><th>Pullback IST</th><th>Momentum</th><th>Trigger ₹</th><th>Sector</th><th>Alignment</th><th>VWAP</th></tr></thead>
-            <tbody id="pb-tbody"><tr><td colspan="9">Open scanner to load results</td></tr></tbody></table>
+            <table><thead><tr><th>Stock</th><th>Type</th><th>Signal</th><th>Pullback IST</th><th>Momentum</th><th>Trigger ₹</th><th>Stop ₹</th><th>Target ₹</th><th>Depth</th><th>Count</th><th>Sector</th><th>Alignment</th><th>VWAP</th></tr></thead>
+            <tbody id="pb-tbody"><tr><td colspan="13">Open scanner to load results</td></tr></tbody></table>
           </div>
         </div>
       </div>
@@ -1214,6 +1215,15 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
                 <option value="ALL">Demand &amp; Supply</option>
                 <option value="DEMAND">Demand Only</option>
                 <option value="SUPPLY">Supply Only</option>
+              </select>
+              <select id="zones-pattern-filter" aria-label="Zone pattern" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
+                <option value="all">All Patterns</option>
+                <option value="Rally-Base-Rally">Rally Base Rally (RBR)</option>
+                <option value="Drop-Base-Rally">Drop Base Rally (DBR)</option>
+                <option value="Rally-Base-Drop">Rally Base Drop (RBD)</option>
+                <option value="Drop-Base-Drop">Drop Base Drop (DBD)</option>
+                <option value="Drop-Rally">Drop Rally (DR)</option>
+                <option value="Rally-Drop">Rally Drop (RD)</option>
               </select>
               <select id="zones-status-filter" aria-label="Fresh or Tested zones" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
                 <option value="all">All Statuses</option>
@@ -1415,13 +1425,23 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       finally { if (btn && forceRefresh) { btn.disabled = false; btn.textContent = '🔄 Refresh'; } }
     }
 
+    function setThemeDrawer(open) {
+      const control=document.getElementById('theme-control'), arrow=document.getElementById('theme-arrow'), swatches=document.getElementById('theme-swatches');
+      if(!control || !arrow || !swatches) return;
+      if(!open && swatches.contains(document.activeElement)) arrow.focus();
+      control.classList.toggle('expanded',open);
+      arrow.setAttribute('aria-expanded',String(open));
+      arrow.setAttribute('aria-label',open?'Hide color options':'Show color options');
+      swatches.inert=!open;
+    }
+    document.addEventListener('keydown',e=>{if(e.key==='Escape')setThemeDrawer(false)});
+    document.addEventListener('click',e=>{if(!e.target.closest('#theme-control'))setThemeDrawer(false)});
     function applySfpTheme(theme) {
       const valid = ['dark','light','ocean','amoled'];
       theme = valid.includes(theme) ? theme : 'dark';
       document.documentElement.setAttribute('data-theme', theme);
       localStorage.setItem('theme', theme);
-      const btn = document.getElementById('theme-icon-btn');
-      if (btn) btn.textContent = theme === 'light' ? '🌙' : '☀️';
+      document.querySelectorAll('#theme-swatches .theme-swatch').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.mode === theme)));
     }
     function toggleThemeBtn() {
       applySfpTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
@@ -1447,6 +1467,8 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
         if(!response.ok||result.status!=='success')throw new Error(result.message||'Scanner unavailable');
         pbData=result.data||[];
         status.textContent=result.done?(result.message?('Scan error: '+result.message):('Scan complete • '+result.completed+' checked • '+pbData.length+' qualified')):((result.stage||'Scanning')+' • '+result.completed+(result.total?' / '+result.total:'')+' checked • '+pbData.length+' qualified');
+        const reasons=result.diagnostics?.rejections||{};
+        if(Object.keys(reasons).length) status.textContent+=' • '+Object.entries(reasons).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' | ');
         renderPullbacks();
         if(!result.done&&currentTab==='pullback')pbPolling=setTimeout(fetchPullbacks,3500);
       }catch(e){status.textContent='Scan error: '+e.message;}
@@ -1461,10 +1483,10 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
         <td><a class="stock-link" target="_blank" rel="noopener" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(x.symbol)}">${esc(x.symbol)}</a></td>
         <td>${esc(x.pattern)}</td>
         <td><span class="badge ${x.direction==='Bullish'?'badge-green':'badge-red'}">${esc(x.direction)} ${esc(x.state)}</span></td>
-        <td>${esc(x.time)}</td><td>${esc(x.momentum)}</td>
-        <td>₹${esc(x.triggerPrice)}</td>
+        <td>${esc(x.sessionDate)} ${esc(x.time)}</td><td>${esc(x.momentum)}</td>
+        <td>₹${esc(x.triggerPrice)}</td><td>₹${esc(x.stopPrice)}</td><td>₹${esc(x.targetPrice)}</td><td>${esc(x.depth)}%</td><td>${esc(x.pullbackNumber)}</td>
         <td>${esc(x.sector)}</td><td>${esc(x.alignment)}</td><td>${esc(x.vwap)}</td>
-      </tr>`).join(''):'<tr><td colspan="9" style="text-align:center;padding:2rem">No qualified pullbacks yet (or scan in progress).</td></tr>';
+      </tr>`).join(''):'<tr><td colspan="13" style="text-align:center;padding:2rem">No qualified pullbacks yet (or scan in progress).</td></tr>';
     }
 
     function sfpHighlightSidebar(tab) {
@@ -1550,15 +1572,37 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       } catch(e) {}
     }
 
+    let sfpOiPolling = false;
+    async function sfpRefreshOI() {
+      if (sfpOiPolling || !marketStocks.length) return;
+      sfpOiPolling = true;
+      const universe = currentUniverse;
+      try {
+        const res = await fetch('/api/oi-snapshot', {cache:'no-store'});
+        const payload = await res.json();
+        if (universe !== currentUniverse || payload.status !== 'success' || !payload.count) return;
+        const fields = ['oi','prevOi','oiContract','oiExpiry','prevOiSource','oiSource','oiPct','futuresLtp','futuresPrevClose','futuresPricePct','previousSessionDate','buildup'];
+        for (const stock of marketStocks) {
+          const info = payload.data[String(stock.symbol).trim().toUpperCase()];
+          if (!info) continue;
+          for (const key of fields) stock[key] = info[key] ?? null;
+          stock.oiVerified = info.oiPct != null && info.futuresPricePct != null;
+        }
+        updateKPIs(marketStocks); renderTable(); sfpUpdateIntelligence();
+        if (currentTab === 'watchlist') renderWatchlistTable();
+      } catch(e) { console.warn('OI snapshot unavailable'); }
+      finally { sfpOiPolling = false; }
+    }
+    setInterval(sfpRefreshOI, 5000);
+
     async function fetchData() {
       const reqId = ++fetchRequestId, reqUniv = currentUniverse;
       try {
-        const [res1, res2] = await Promise.all([
-          fetch(`/api/screener?filter=ALL&universe=${encodeURIComponent(reqUniv)}&_t=${Date.now()}`, { cache: 'no-store' }),
-          fetch(`/api/sectors?universe=${encodeURIComponent(reqUniv)}&_t=${Date.now()}`, { cache: 'no-store' })
-        ]);
-        if (reqId !== fetchRequestId || reqUniv !== currentUniverse) return;
-        const d1 = await res1.json(), d2 = await res2.json();
+        const valid = () => reqId === fetchRequestId && reqUniv === currentUniverse;
+        const stockTask = (async () => {
+        const res1 = await fetch(`/api/screener?filter=ALL&universe=${encodeURIComponent(reqUniv)}&_t=${Date.now()}`, {cache:'no-store'});
+        const d1 = await res1.json();
+        if (!valid()) return;
         if (d1.status !== 'success') { const status=document.getElementById('sfp-feed-status'); if(status) status.textContent = d1.message || 'Market data temporarily unavailable. Retry shortly.'; }
         if (d1.status === 'success') {
           sfDataEverLoaded = true;
@@ -1566,7 +1610,13 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
           document.getElementById('clock').innerText = d1.timestamp || '--:--:--';
           updateKPIs(marketStocks); renderMovers(d1.topGainers, d1.topLosers); renderTable(); sfpUpdateIntelligence();
           if (currentTab === 'watchlist') renderWatchlistTable();
+          sfpRefreshOI();
         }
+        })();
+        const sectorTask = (async () => {
+        const res2 = await fetch(`/api/sectors?universe=${encodeURIComponent(reqUniv)}&_t=${Date.now()}`, {cache:'no-store'});
+        const d2 = await res2.json();
+        if (!valid()) return;
         if (d2.status === 'success') {
           sectorsData = d2.data || [];
           sfpUpdateIntelligence();
@@ -1578,6 +1628,9 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
           }
         }
         if (currentTab === 'sec') renderSectors();
+        })();
+        const results = await Promise.allSettled([stockTask, sectorTask]);
+        if (valid() && results.some(r => r.status === 'rejected')) throw new Error('Partial feed failure');
       } catch(e) { const status=document.getElementById('sfp-feed-status'); if(status) status.textContent='Unable to refresh stock data. Existing values may be stale.'; }
     }
 
@@ -2024,6 +2077,9 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       const biasFilter = document.getElementById('zones-bias-filter').value;
       if (biasFilter !== 'ALL') filteredZones = filteredZones.filter(z => z.bias === biasFilter);
 
+      const patternFilter = document.getElementById('zones-pattern-filter').value;
+      if (patternFilter !== 'all') filteredZones = filteredZones.filter(z => z.pattern === patternFilter);
+
       const statusFilter = document.getElementById('zones-status-filter').value;
       if (statusFilter !== 'all') {
         filteredZones = filteredZones.filter(z => {
@@ -2447,7 +2503,7 @@ function zaMode(){const custom=["above","below"].includes(za("trigger").value);z
 function customPriceOpen(){zaRows=[];za('choices').replaceChildren();za('title').textContent='Custom stock price alert — enter your own target';za('symbol').value='';za('price').value='';za('trigger').value='above';zaMode();za('channel').value='telegram';tgToggle('za');za('consent').checked=false;za('status').textContent='';za('dialog').showModal();tgToggle('za');zaList().catch(e=>za('status').textContent=e.message);}
 async function zaSave(){const btn=document.getElementById('za-save');if(btn.disabled)return;const status=za('status');status.setAttribute('role','status');status.style.color='var(--strong-text)';const trigger=za('trigger').value,phone=za('phone').value.trim(),symbol=za('symbol').value.trim().toUpperCase(),price=Number(za('price').value),zones=[...za('choices').querySelectorAll('input:checked')].map(c=>zaRows[Number(c.value)]);if(za('channel').value==='whatsapp'&&!/^[1-9][0-9]{9,14}$/.test(phone.replace(/[ +()-]/g,''))){status.textContent='Enter a valid WhatsApp mobile number.';return;}if(!za('consent').checked){status.textContent='Please tick alert consent.';return;}if(['above','below'].includes(trigger)?(!symbol||!Number.isFinite(price)||price<=0):!zones.length){status.textContent='Select a zone or enter a valid stock and target price.';return;}btn.disabled=true;btn.textContent='Saving alert…';status.textContent='Saving your alert…';try{const d=await zaReq({zones,symbol,price,phone,channel:za('channel').value,consent:true,trigger});status.textContent=d.message||'Alert saved';try{await zaList();}catch(e){status.textContent=(d.message||'Alert saved')+' — list refresh failed: '+e.message;}}catch(e){status.textContent=e.message;status.style.color='var(--red)';}finally{btn.disabled=false;btn.textContent='Create Alert';}}
 
-</script><dialog id="auto-zone-dialog" style="margin:auto;width:min(92vw,520px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Automatic Zone Alerts</h2><button type="button" class="alert-modal-x" aria-label="Close alert popup" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p style="margin:12px 0">Monitor all F&amp;O stocks automatically during market hours. Only the nearest valid demand and supply zone per stock across selected timeframes is monitored. Wick distance is measured from the distal price; broken zones are excluded based on current price. Maximum 20 alert attempts per day.</p><div style="display:grid;gap:12px"><div id="az-bias"><label><input type="checkbox" value="DEMAND" checked> Demand</label> <label><input type="checkbox" value="SUPPLY" checked> Supply</label></div><div id="az-tfs" style="display:grid;gap:6px"><label><input type="checkbox" value="day" checked> Daily</label><label><input type="checkbox" value="week" checked> Weekly</label><label><input type="checkbox" value="month"> Monthly</label><label><input type="checkbox" value="quarter" checked> Quarterly</label><label><input type="checkbox" value="halfyear"> Half-yearly</label></div><label>Distance<select id="az-distance" class="universe-dropdown"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select> %</label><label>Reference level<select id="az-edge" class="universe-dropdown"><option value="proximal">Proximal (early alert)</option><option value="distal" selected>Distal / wick</option></select></label><label><input type="checkbox" id="az-tested"> Include tested (1×) zones; fresh always included</label><label>Delivery channel<select id="az-channel" class="universe-dropdown"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button type="button" class="filter-btn" onclick="tgConnect('az')">Connect Telegram</button> <button type="button" class="filter-btn" onclick="tgCheck('az')">Check connection</button> <button type="button" class="filter-btn" onclick="tgTest('az')">Test</button> <button type="button" class="filter-btn" onclick="tgDisconnect('az')">Disconnect</button></div><p id="az-tg-status" role="status"></p><label>WhatsApp number<input id="az-phone" type="tel" class="search-box" placeholder="+91"></label><label><input type="checkbox" id="az-consent"> I consent to alerts on my own account</label><div id="az-status" role="status" aria-live="polite" style="padding:12px;border:1px solid #344b61;border-radius:10px;position:sticky;bottom:0;background:#101b26"></div><div><button type="button" id="az-enable" class="filter-btn" onclick="azSave(true)">Activate / Save</button> <button type="button" id="az-disable" class="filter-btn" onclick="azSave(false)">Disable</button></div></div></dialog>
+</script><dialog id="auto-zone-dialog" style="margin:auto;width:min(92vw,520px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Automatic Zone Alerts</h2><button type="button" class="alert-modal-x" aria-label="Close alert popup" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p style="margin:12px 0">Monitor all F&amp;O stocks automatically during market hours. Only the nearest valid demand and supply zone per stock across selected timeframes is monitored. Wick distance is measured from the distal price; broken zones are excluded based on current price. Maximum 20 accepted or pending alerts per day. Failed deliveries can retry during market hours.</p><div style="display:grid;gap:12px"><div id="az-bias"><label><input type="checkbox" value="DEMAND" checked> Demand</label> <label><input type="checkbox" value="SUPPLY" checked> Supply</label></div><div id="az-tfs" style="display:grid;gap:6px"><label><input type="checkbox" value="day" checked> Daily</label><label><input type="checkbox" value="week" checked> Weekly</label><label><input type="checkbox" value="month"> Monthly</label><label><input type="checkbox" value="quarter" checked> Quarterly</label><label><input type="checkbox" value="halfyear"> Half-yearly</label></div><label>Distance<select id="az-distance" class="universe-dropdown"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select> %</label><label>Reference level<select id="az-edge" class="universe-dropdown"><option value="proximal">Proximal (early alert)</option><option value="distal" selected>Distal / wick</option></select></label><label><input type="checkbox" id="az-tested"> Include tested (1×) zones; fresh always included</label><label>Delivery channel<select id="az-channel" class="universe-dropdown"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button type="button" class="filter-btn" onclick="tgConnect('az')">Connect Telegram</button> <button type="button" class="filter-btn" onclick="tgCheck('az')">Check connection</button> <button type="button" class="filter-btn" onclick="tgTest('az')">Test</button> <button type="button" class="filter-btn" onclick="tgDisconnect('az')">Disconnect</button></div><p id="az-tg-status" role="status"></p><label>WhatsApp number<input id="az-phone" type="tel" class="search-box" placeholder="+91"></label><label><input type="checkbox" id="az-consent"> I consent to alerts on my own account</label><div id="az-status" role="status" aria-live="polite" style="padding:12px;border:1px solid #344b61;border-radius:10px;position:sticky;bottom:0;background:#101b26"></div><div><button type="button" id="az-enable" class="filter-btn" onclick="azSave(true)">Activate / Save</button> <button type="button" id="az-disable" class="filter-btn" onclick="azSave(false)">Disable</button></div></div></dialog>
 <script>
 const az=id=>document.getElementById('az-'+id);
 async function azRequest(data){const r=await fetch('/api/auto-zone-alerts',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000),...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify(data)})});let j;try{j=await r.json()}catch(e){throw Error('Alert service unavailable (HTTP '+r.status+'). Check server and sign in again.')}if(!r.ok)throw Error(j.message||'Request failed');return j;}
@@ -2461,7 +2517,7 @@ async function azSave(enabled){const selected=id=>Array.from(az(id).querySelecto
 async function tgReq(action){const r=await fetch('/api/telegram-link',action?{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify({action})}:{});let j;try{j=await r.json()}catch(e){throw Error('Telegram service unavailable (HTTP '+r.status+'). Check server version and sign in again.')}if(!r.ok)throw Error(j.message||'Telegram request failed');return j;}
 function tgStatus(p,msg){document.getElementById(p+'-tg-status').textContent=msg;}
 async function tgConnect(p){try{const d=await tgReq('connect');const a=document.createElement('a');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Open Telegram bot and press Start';const el=document.getElementById(p+'-tg-status');el.replaceChildren(a); }catch(e){tgStatus(p,e.message)}}
-async function tgCheck(p){try{const d=await tgReq();tgStatus(p,d.connected?'Telegram connected':d.configured?'Not connected — open bot and press Start':'Telegram bot not configured');}catch(e){tgStatus(p,e.message)}}
+async function tgCheck(p){try{const d=await tgReq();tgStatus(p,d.connected?(d.configured?'Telegram connected — worker enabled':'Telegram linked — worker disabled; check server settings'):d.configured?'Not connected — open bot and press Start':'Telegram bot not configured');}catch(e){tgStatus(p,e.message)}}
 async function tgTest(p){try{tgStatus(p,(await tgReq('test')).message)}catch(e){tgStatus(p,e.message)}}
 async function tgDisconnect(p){try{await tgReq('disconnect');tgStatus(p,'Disconnected — Telegram alerts paused')}catch(e){tgStatus(p,e.message)}}
 function tgToggle(p){const telegram=document.getElementById(p+'-channel').value==='telegram';document.getElementById(p+'-phone').closest('label').style.display=telegram?'none':'';const status=document.getElementById(p+'-tg-status');status.previousElementSibling.hidden=!telegram;status.hidden=!telegram;}
@@ -2471,4 +2527,84 @@ let historyAlerts=[],historyDeliveries=[];
 function historyOpen(){document.getElementById('history-dialog').showModal();historyLoad();}
 async function historyLoad(){const st=document.getElementById('history-status');st.textContent='Loading…';try{const a=await zaReq();historyAlerts=a.alerts;historyDeliveries=[];historyRender();const r=await fetch('/api/alert-history');if(!r.ok)throw Error('Notification history unavailable');historyDeliveries=(await r.json()).deliveries;historyRender();st.textContent='';}catch(e){st.textContent=e.message;}}
 function historyRender(){const f=document.getElementById('history-filter').value,root=document.getElementById('history-rows');root.replaceChildren();const rows=f==='delivery'?historyDeliveries:historyAlerts.filter(a=>f==='all'||a.status===f);for(const a of rows){const card=document.createElement('div');card.style.cssText='border:1px solid #304256;border-radius:12px;padding:14px;display:grid;gap:8px';const head=document.createElement('strong');head.textContent=(a.symbol||'Notification')+' · '+(a.status==='accepted'?'Accepted by provider':a.status==='armed'?'Active':a.status);const detail=document.createElement('div');detail.textContent=f==='delivery'?[a.timestamp,a.channel,a.kind,a.detail].filter(Boolean).join(' | '):a.tf==='price'?`Target ₹${a.low} · ${a.trigger}`:`${a.tf} · ${a.bias} · ₹${a.low}–₹${a.high}`;card.append(head,detail);if(f!=='delivery'&&a.status==='armed'){const b=document.createElement('button');b.className='filter-btn';b.textContent='Cancel alert';b.onclick=async()=>{try{await zaReq({cancel:a.id});await historyLoad()}catch(e){document.getElementById('history-status').textContent=e.message}};card.append(b);}root.append(card);}if(!rows.length)root.textContent='No alerts in this category.';}
-</script><script>fetch('/admin/access-status').then(r=>r.json()).then(d=>{if(d.admin)document.getElementById('adminAccessLink').style.display='flex'}).catch(()=>{});</script></body></html>
+</script><script>fetch('/admin/access-status').then(r=>r.json()).then(d=>{if(d.admin)document.getElementById('adminAccessLink').style.display='flex'}).catch(()=>{});</script>
+<style id="sfp-complete-theme">
+:root[data-theme="dark"]{color-scheme:dark;--accent-rgb:246,170,42;--surface-alt:#14232c}
+:root[data-theme="light"]{color-scheme:light;--accent-rgb:167,100,10;--surface-alt:#eef3f8}
+:root[data-theme="ocean"]{color-scheme:dark;--bg:#061a2b;--panel:#10334d;--sidebar-bg:#081f32;--ticker-bg:#081f32;--th-bg:#153b56;--input-bg:#0a263b;--border:#285a77;--text:#c1dcec;--muted:#9abbd0;--strong-text:#edfaff;--primary:#44c9ff;--green:#35dfa0;--red:#ff7182;--bar-bg:#0a263b;--bar-track:#24516c;--hover-bg:#17405a;--accent-rgb:68,201,255;--surface-alt:#153b56;--glass-shadow:0 8px 24px #0003}
+:root[data-theme="amoled"]{color-scheme:dark;--bg:#000;--panel:#090909;--sidebar-bg:#000;--ticker-bg:#000;--th-bg:#141414;--input-bg:#101010;--border:#303030;--text:#d0d0d0;--muted:#a5a5a5;--strong-text:#fff;--primary:#bfc5ce;--green:#20cf83;--red:#ff6675;--bar-bg:#101010;--bar-track:#292929;--hover-bg:#191919;--accent-rgb:191,197,206;--surface-alt:#141414;--glass-shadow:none}
+:root[data-theme]{--glass-border:1px solid var(--border);--card:var(--panel);--gold-glow:rgba(var(--accent-rgb),.18)}
+:root[data-theme] body{background:var(--bg)!important;color:var(--text)}
+:root[data-theme] body::before{background-image:linear-gradient(to right,rgba(var(--accent-rgb),.025) 1px,transparent 1px),linear-gradient(to bottom,rgba(var(--accent-rgb),.025) 1px,transparent 1px)}
+:root[data-theme] body::after{background:radial-gradient(420px circle at var(--sf-mouse-x,50%) var(--sf-mouse-y,40%),rgba(var(--accent-rgb),.06),transparent 75%)}
+:root[data-theme] :is(.panel,.toolbar,.kpi-card,.movers-panel,.table-container){background:var(--panel)!important;border-color:var(--border)!important;box-shadow:var(--glass-shadow)}
+:root[data-theme] :is(.sidebar,.bottom-nav){background:var(--sidebar-bg)!important;border-color:var(--border)!important}
+:root[data-theme] .market-ticker-container{background:var(--ticker-bg)!important;border-color:var(--border)!important}
+:root[data-theme] :is(th,option){background:var(--th-bg)!important;color:var(--strong-text)!important}
+:root[data-theme] :is(input:not([type=checkbox]):not([type=radio]),select,textarea,.filter-btn,.toggle-row){background-color:var(--input-bg)!important;color:var(--strong-text);border-color:var(--border);accent-color:var(--primary)}
+:root[data-theme] :is(.nav-btn.active,.filter-btn.active,.barchart-row.selected){background:rgba(var(--accent-rgb),.12)!important;color:var(--primary)!important;border-color:var(--primary)!important;box-shadow:none}
+:root[data-theme] :is(.brand,.sfp-brand-name>span,.watchlist-btn.starred){color:var(--primary)!important;text-shadow:none}
+:root[data-theme] .sfp-brand-mark{background:var(--surface-alt);color:var(--primary);border-color:var(--primary);box-shadow:none}
+:root[data-theme] .kpi-card::before{background:linear-gradient(90deg,transparent,var(--primary),transparent)}
+:root[data-theme] .sf-line-track{background:var(--bar-track)}
+:root[data-theme] .sf-line-track::after{background:linear-gradient(90deg,transparent,var(--primary),transparent);box-shadow:none}
+:root[data-theme] .sf-skeleton{background:linear-gradient(90deg,var(--panel),var(--surface-alt),var(--panel));background-size:220% 100%}
+:root[data-theme] .radar-beam{background:conic-gradient(from 0deg,rgba(var(--accent-rgb),.4),transparent 60deg)}
+:root[data-theme] .radar-container{border-color:rgba(var(--accent-rgb),.3);box-shadow:none}
+:root[data-theme] .badge-gold{background:rgba(var(--accent-rgb),.12)}
+:root[data-theme] .ticker-item{border-color:var(--border)}
+#theme-control{display:flex;align-items:center;flex-shrink:0;height:100%;border-left:1px solid var(--border)}
+#theme-swatches{display:flex;align-items:center;justify-content:flex-end;gap:9px;max-width:0;opacity:0;overflow:hidden;padding:0;transition:max-width .28s ease,opacity .2s ease,padding .28s ease;pointer-events:none}
+#theme-control.expanded #theme-swatches{max-width:160px;opacity:1;padding:4px 9px;pointer-events:auto}
+#theme-swatches .theme-swatch{flex:0 0 24px;width:24px;height:24px;padding:0;border:1px solid #64748b;border-radius:50%;background:var(--swatch-accent);cursor:pointer;position:relative}
+#theme-swatches .theme-swatch[data-mode="light"]{background:#fff}
+#theme-swatches .theme-swatch[data-mode="amoled"]{background:#000}
+#theme-swatches .theme-swatch span{display:none}
+#theme-swatches .theme-swatch[aria-pressed="true"]{outline:2px solid var(--primary);outline-offset:2px}
+#theme-swatches .theme-swatch:focus-visible,#theme-arrow:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+#theme-arrow{display:grid;place-items:center;width:38px;height:100%;background:transparent;color:var(--strong-text);border:0;cursor:pointer;flex-shrink:0}
+#theme-arrow svg{transition:transform .28s ease}#theme-control.expanded #theme-arrow svg{transform:rotate(180deg)}
+@media(prefers-reduced-motion:reduce){#theme-swatches,#theme-arrow svg{transition:none}}
+</style>
+<style id="sfp-mobile-pro">
+@media(max-width:1024px){
+ .bottom-nav{display:flex!important;position:fixed!important;bottom:0;left:0;right:0;min-height:64px!important;padding:4px 4px calc(4px + env(safe-area-inset-bottom,0px))!important;background:var(--sidebar-bg)!important;box-shadow:0 -4px 20px #0003;z-index:900!important}
+ .main-wrapper{height:100dvh!important;padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))!important}
+ .bottom-nav .bnav-btn{font-size:11px!important;min-height:48px!important;gap:4px!important;border-radius:9px}
+ .bottom-nav .bnav-btn.active{background:var(--hover-bg);color:var(--primary)!important}
+ .sidebar{overflow-y:auto!important;overscroll-behavior:contain}.sidebar .nav-btn{flex-shrink:0}
+}
+@media(max-width:760px){
+ .main-wrapper main{padding:10px 10px 20px!important;overscroll-behavior-y:contain}
+ .panel,.toolbar,.table-container,.kpi-card{box-shadow:none!important;backdrop-filter:none!important}
+ body::before{animation:none!important}body::after{display:none!important}
+ .filter-btn,.toolbar select,.toolbar input,.search-box{min-height:44px!important;font-size:14px!important}
+ .filter-wrapper{scrollbar-width:thin!important}.filter-wrapper .filter-btn{flex-shrink:0}
+ #view-zones > .panel > div:first-child > div:nth-child(2){display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:8px!important}
+ #view-zones select{width:100%!important;min-width:0!important;min-height:44px;font-size:13px!important}
+ #zones-search,#tf-buttons-wrapper{grid-column:1/-1;width:100%!important}
+ #view-pullback .toolbar{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px!important}
+ #view-pullback .toolbar label{min-width:0;display:grid;gap:5px}#view-pullback .toolbar select{width:100%!important;min-width:0}
+ :is(#view-scr,#view-zones,#view-pullback,#view-watchlist) .table-container:has(>table>tbody:is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody)){max-height:none!important;min-height:0!important;overflow:visible!important;background:transparent!important;border:0!important}
+ table:has(>tbody:is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody)){display:block!important;min-width:0!important;width:100%!important;white-space:normal!important}
+ table:has(>tbody:is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody))>thead{display:block!important;overflow-x:auto;margin-bottom:8px;scrollbar-width:thin}
+ table:has(>tbody:is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody))>thead>tr{display:flex!important;width:max-content;gap:4px}
+ table:has(>tbody:is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody))>thead th{position:static!important;font-size:10px!important;padding:8px!important;border-radius:6px;white-space:nowrap}
+ :is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody){display:grid!important;gap:10px;width:100%}
+ :is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody)>tr{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px;padding:12px!important;background:var(--panel)!important;border:1px solid var(--border);border-radius:12px;min-width:0}
+ :is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody)>tr>td{display:flex!important;flex-direction:column;align-items:flex-start;justify-content:center;gap:4px;position:static!important;background:transparent!important;box-shadow:none!important;min-width:0;white-space:normal!important;overflow-wrap:anywhere;text-align:left!important;padding:9px 0!important;font-size:13px!important;border-bottom:1px solid var(--border)}
+ :is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody)>tr>td[data-mobile-label]::before{content:attr(data-mobile-label);font-family:'Plus Jakarta Sans',sans-serif;font-size:10px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+ :is(#tbody,#watchlist-tbody)>tr>td:nth-child(2),:is(#zones-tbody,#pb-tbody)>tr>td:first-child{grid-column:1/-1;order:-2;font-size:16px!important;font-weight:700}
+ :is(#tbody,#watchlist-tbody)>tr>td:first-child{order:-1;grid-column:1/-1;padding:0!important;border:0;align-items:flex-end;margin-top:-5px}
+ :is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody)>tr>td[colspan]{grid-column:1/-1;display:block!important;text-align:center!important;padding:22px 8px!important;border:0}
+ :is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody) .badge{white-space:normal;font-size:10px!important;line-height:1.4}
+ :is(#tbody,#zones-tbody,#pb-tbody,#watchlist-tbody) button{min-height:36px;max-width:100%}
+ dialog{max-width:calc(100vw - 20px)!important;max-height:calc(100dvh - 30px)!important;padding:16px!important;overflow:auto!important}dialog input,dialog select{max-width:100%;font-size:16px!important}
+ #theme-arrow{width:44px!important}.market-ticker-container{min-height:48px!important}
+}
+@media(max-width:360px){.bottom-nav .bnav-btn{font-size:9px!important}#view-zones > .panel > div:first-child > div:nth-child(2){grid-template-columns:1fr}}
+</style>
+<script>
+(()=>{const ids=['tbody','zones-tbody','pb-tbody','watchlist-tbody'];function labelRows(body){const headers=Array.from(body.closest('table').querySelectorAll('thead th'),h=>h.textContent.trim().replace(/[↕▼↑↓]/g,'').trim());for(const row of body.rows){if(row.cells.length!==headers.length)continue;Array.from(row.cells).forEach((cell,i)=>{if(cell.dataset.mobileLabel!==headers[i])cell.dataset.mobileLabel=headers[i]})}}function init(){for(const id of ids){const body=document.getElementById(id);if(!body)continue;labelRows(body);new MutationObserver(()=>labelRows(body)).observe(body,{childList:true,subtree:true})}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init()})();
+</script>
+</body></html>

@@ -6,6 +6,7 @@ import hmac
 import hashlib
 import calendar
 from flask import abort
+from pathlib import Path
 import time
 from datetime import datetime, date, timedelta, timezone
 import pytz
@@ -177,8 +178,8 @@ class UserPreference(db.Model):
     zone_filter = db.Column(db.String(20), nullable=False, default='all')
     expiry_reminders = db.Column(db.Boolean, nullable=False, default=True)
 
-PLAN_DETAILS = {'monthly': (49900, 1), 'quarterly': (119900, 3),
-                'halfyearly': (249900, 6), 'yearly': (499900, 12)}
+PLAN_DETAILS = {'monthly': (99900, 1), 'quarterly': (149900, 3),
+                'halfyearly': (299900, 6), 'yearly': (499900, 12)}
 RAZORPAY_KEY_ID = os.getenv('RAZORPAY_KEY_ID', 'rzp_test_U19SAifu5yCSpA').strip()
 RAZORPAY_KEY_SECRET = os.getenv('RAZORPAY_KEY_SECRET', 'BgsOKO8Ts1NBBUBbE8lUs9Ap').strip()
 
@@ -233,12 +234,13 @@ def email_allowed(email):
     return email in INITIAL_INVITES or access_setting('public')
 
 def beta_access(user):
-    return bool(user and not access_setting('public') and email_allowed(user.email))
+    return bool(user and email_allowed(user.email) and (not access_setting('public') or (db.session.get(InviteEmail, user.email) is not None and db.session.get(InviteEmail, user.email).allowed) or user.email in INITIAL_INVITES))
 
 def active_subscription(user):
     if not user or not email_allowed(user.email):
         return False
-    if beta_access(user): return True
+    if beta_access(user) and not access_setting('payments') and not Subscription.query.filter_by(user_id=user.id).first():
+        return True
     # Personal administrator has lifetime access, without creating a fake paid subscription.
     if is_admin(user):
         return True
@@ -315,7 +317,7 @@ def wa_settings():
 
 def wa_eligible(u):
     sub=Subscription.query.filter_by(user_id=u.id).first()
-    return email_allowed(u.email) and (beta_access(u) or is_admin(u) or bool(sub and sub.expires_at>datetime.utcnow()))
+    return email_allowed(u.email) and ((beta_access(u) and not access_setting('payments') and not sub) or is_admin(u) or bool(sub and sub.expires_at>datetime.utcnow()))
 
 def wa_deliver(pref, kind, symbol, detail, event):
     day=datetime.now(pytz.timezone('Asia/Kolkata')).date().isoformat()
@@ -395,7 +397,7 @@ class JournalTrade(db.Model):
 @app.route('/journal')
 def journal_page():
     if not current_user(): return redirect(url_for('login_page'))
-    if not active_subscription(current_user()): abort(403)
+    if not active_subscription(current_user()): return redirect(url_for('subscription_details'))
     return send_from_directory(basedir, 'journal.html')
 
 @app.route('/api/journal', methods=['GET','POST','PUT','DELETE'])
@@ -1421,6 +1423,8 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         if len(candles) < 2:
             return zones
 
+    if tf in ('15minute', '125minute'):
+        candles = completed_zone_intraday(candles, int(tf[:-6]))
     # Scan the full available history, preserving all independent price levels.
     # Upstox may return newest-first; all structure/retest logic needs oldest-first.
     candles = sorted({str(c[0]): c for c in candles if len(c) >= 5}.values(), key=lambda c: str(c[0]))
@@ -1730,14 +1734,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                 round(100 * outgoing['ratio']) >= 70 and
                 outgoing['body'] >= 2 * incoming['body']):
             continue
-        if incoming['c'] > incoming['o'] and outgoing['c'] > outgoing['o']:
-            bias, pattern = 'DEMAND', 'Strong Rally Origin'
-            proximal = incoming['c']
-            distal = incoming['l']
-            # Exit must break above the incoming candle, not just turn green.
-            if outgoing['c'] <= incoming['h'] or proximal <= distal:
-                continue
-        elif incoming['c'] < incoming['o'] and outgoing['c'] < outgoing['o']:
+        if incoming['c'] < incoming['o'] and outgoing['c'] < outgoing['o']:
             bias, pattern = 'SUPPLY', 'Strong Drop Origin'
             proximal = incoming['c']
             distal = incoming['h']
@@ -1825,6 +1822,13 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
     for z in unique.values():
         key = (z['bias'], z.get('exitCandleDate'), z['proximal'], z['distal'])
         kept.setdefault(key, z)
+    for z in kept.values():
+        if z.get('baseCandles') in (1, 2):
+            parts = z['pattern'].split('-')
+            z['pattern'] = '-'.join([parts[0]] + ['Base'] * z['baseCandles'] + [parts[-1]])
+            if z.get('followupConfirmed'):
+                z['continuationPattern'] = z['pattern'] + '-' + parts[-1]
+                z['pattern'] = z['continuationPattern']
     return list(kept.values())
 
 # Four-year persistent candle store. PostgreSQL survives Render deploys/restarts;
@@ -1860,7 +1864,64 @@ def _save_stored_candles(key, candles):
 
 HISTORY_API_SLOTS = threading.BoundedSemaphore(int(os.getenv('SFP_HISTORY_API_CONCURRENCY', '6')))
 
+def completed_zone_intraday(candles, minutes):
+    now = datetime.now(pytz.timezone('Asia/Kolkata'))
+    result = []
+    for c in candles:
+        try:
+            t = pd.Timestamp(c[0])
+            t = t.tz_localize('Asia/Kolkata') if t.tzinfo is None else t.tz_convert('Asia/Kolkata')
+            offset = t.hour * 60 + t.minute - 555
+            if 0 <= offset <= 375-minutes and offset % minutes == 0 and t + timedelta(minutes=minutes) <= now:
+                result.append(c)
+        except (ValueError, TypeError, IndexError):
+            continue
+    return result
+
+
+def fetch_zone_intraday(instrument_key, interval):
+    # Five-minute source gives exact 125-minute NSE session buckets.
+    unit = 15 if interval == '15minute' else 5
+    key = f'{instrument_key}:zone-intraday:{unit}'
+    with CANDLE_CACHE_LOCK:
+        entry = CANDLE_CACHE.get(key)
+        raw = entry['candles'] if entry and time.time()-entry['ts'] < 300 else None
+    if raw is None:
+        today = datetime.now(pytz.timezone('Asia/Kolkata')).date()
+        base = 'https://api.upstox.com/v3/historical-candle/'
+        instrument = urllib.parse.quote(instrument_key, safe='')
+        headers = {'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN}
+        rows = []
+        for url in (f'{base}{instrument}/minutes/{unit}/{today}/{today-timedelta(days=28)}', f'{base}intraday/{instrument}/minutes/{unit}'):
+            try:
+                with HISTORY_API_SLOTS:
+                    response = HTTP_SESSION.get(url, headers=headers, timeout=(5,13))
+                if response.ok: rows.extend(response.json().get('data',{}).get('candles',[]))
+                else: app.logger.warning('Intraday zone history HTTP %s', response.status_code)
+            except (requests.RequestException, ValueError):
+                app.logger.warning('Intraday zone history unavailable')
+        raw = completed_zone_intraday(rows, unit)
+        raw = list({str(c[0]):c for c in raw}.values())
+        with CANDLE_CACHE_LOCK:
+            CANDLE_CACHE[key] = {'candles':raw,'ts':time.time()}
+    if unit == 15: return sorted(raw,key=lambda c:str(c[0]))
+    buckets = {}
+    for c in raw:
+        t = pd.Timestamp(c[0]); t = t.tz_localize('Asia/Kolkata') if t.tzinfo is None else t.tz_convert('Asia/Kolkata')
+        offset = t.hour*60+t.minute-555
+        start = t.normalize()+timedelta(minutes=555+(offset//125)*125)
+        buckets.setdefault(start,{})[offset%125] = c
+    result = []
+    for start, group in sorted(buckets.items()):
+        if set(group) != set(range(0,125,5)): continue
+        cs = [group[i] for i in range(0,125,5)]
+        result.append([start.isoformat(),float(cs[0][1]),max(float(c[2]) for c in cs),min(float(c[3]) for c in cs),float(cs[-1][4]),sum(float(c[5]) for c in cs)])
+    return completed_zone_intraday(result,125)
+
+
 def fetch_historical_candles(instrument_key, interval):
+    if interval in ('15minute','125minute'):
+        return fetch_zone_intraday(instrument_key, interval)
     """Shared monthly cache for higher timeframes; incremental refresh after first download."""
     api_interval = 'month' if interval in ('quarter', 'halfyear', 'year') else interval
     raw_key = f'{instrument_key}_{api_interval}_4y_v1'
@@ -1943,6 +2004,8 @@ from email.utils import formataddr
 def send_otp_email(to_email, otp_code):
     key = os.getenv('RESEND_API_KEY', 're_MZVZUJCx_13DHGNSZqTtdTjUzbp2xkyw1').strip()
     sender = os.getenv('RESEND_FROM_EMAIL', 'support@stockfinderpro.in>').strip()
+    # Normalize legacy malformed sender configuration without changing the stored value.
+    if '<' not in sender: sender = sender.rstrip('>').strip()
     if not key or not sender:
         app.logger.error('OTP email not configured: set RESEND_API_KEY and RESEND_FROM_EMAIL')
         return False
@@ -1954,13 +2017,13 @@ def send_otp_email(to_email, otp_code):
         if response.ok and response.json().get('id'):
             app.logger.info('Password reset OTP accepted by Resend')
             return True
-        app.logger.error('Resend OTP request failed: HTTP %s', response.status_code)
+        app.logger.error('Resend OTP request failed: HTTP %s (%s)', response.status_code, {401:'check API key',403:'check verified sending domain and permissions',422:'check sender/recipient format',429:'rate limited'}.get(response.status_code,'provider error'))
     except (requests.RequestException, ValueError) as exc:
         app.logger.error('Resend OTP request failed: %s', type(exc).__name__)
     return False
 
 # ================= HTML TEMPLATES WITH STANDARD FORM POST =================
-LANDING_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="StockFinder Pro — intraday equity screening and demand & supply zone discovery for swing traders."><title>StockFinder Pro | Intraday & Swing Trading Screener</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"><style>\n:root{--bg:#070b10;--surface:#101923;--surface2:#151f2b;--line:#263341;--white:#f6f8fb;--muted:#a2b1c0;--gold:#ffab22;--green:#31d998;--red:#ff6479}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--white);font-family:\'Plus Jakarta Sans\',sans-serif}a{text-decoration:none;color:inherit}.wrap{max-width:1200px;width:calc(100% - 42px);margin:auto}header{position:sticky;top:0;z-index:20;background:#080e15ed;backdrop-filter:blur(18px);border-bottom:1px solid #263341}.top{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:20px}.brand{font-size:22px;font-weight:800;letter-spacing:-1px;white-space:nowrap}.brand em{color:var(--gold);font-style:normal}.brand .mark{color:var(--gold);margin-right:9px}nav{display:flex;align-items:center;gap:24px;font-size:13px;font-weight:700}nav a:hover{color:var(--gold)}.btn{display:inline-flex;justify-content:center;align-items:center;min-height:46px;padding:13px 21px;border-radius:10px;border:1px solid #41505e;font-weight:800;font-size:13px;background:#17232e;transition:transform .2s,border-color .2s}.btn:hover{transform:translateY(-2px);border-color:var(--gold)}.btn.gold{background:linear-gradient(135deg,#ffc04e,#ff9810);border-color:#ffae29;color:#10131a}.hero{background:radial-gradient(ellipse at 70% 0%,#59330d44,transparent 45%),#070b10;padding:44px 0 60px}.eyebrow,.kicker{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase}.hero h1{font-size:clamp(36px,4.9vw,66px);line-height:1.12;letter-spacing:-2px;margin:14px 0 18px;max-width:850px}.hero h1 span{color:var(--gold)}.lead{font-size:16px;line-height:1.8;color:var(--muted);max-width:770px;margin:0 0 24px}.actions{display:flex;flex-wrap:wrap;gap:12px}.hero-image{position:relative;margin-top:30px;border-radius:20px;overflow:hidden;border:1px solid #5d4628;box-shadow:0 26px 90px #0009}.hero-image img{display:block;width:100%;height:auto}.image-caption{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(transparent,#03080de8);padding:30px 18px 12px;text-align:right;color:#b3c0cb;font-size:11px}.pill-row{display:flex;flex-wrap:wrap;gap:9px;margin-top:22px}.pill{font-size:12px;font-weight:700;border:1px solid #364453;border-radius:30px;background:#101a24;padding:9px 13px;color:#cbd5df}section{padding:75px 0;border-top:1px solid #1e2a36}h2{font-size:clamp(29px,3.7vw,44px);letter-spacing:-1.3px;margin:12px 0}.desc{max-width:760px;color:var(--muted);line-height:1.85;font-size:14px}.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:30px}.feature-panel{border:1px solid #334150;border-radius:18px;background:linear-gradient(145deg,#162331,#0d151e);padding:30px}.feature-panel.green{border-top:3px solid var(--green)}.feature-panel.goldline{border-top:3px solid var(--gold)}.feature-panel h3{font-size:25px;letter-spacing:-.7px;margin:14px 0}.feature-panel p{font-size:14px;line-height:1.8;color:var(--muted)}.feature-panel ul{padding-left:20px;color:#d5dce4;line-height:2.2;font-size:13px}.feature-panel .symbol{font-size:30px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin-top:28px}.card,.plan,.faq-item{background:#111c27;border:1px solid #2a3948;border-radius:15px;padding:24px}.card strong{font-size:16px}.card .ico{font-size:27px;color:var(--gold);display:block;margin-bottom:14px}.card p,.faq-item p{font-size:13px;color:var(--muted);line-height:1.8}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:26px}.step{border-left:3px solid var(--gold);padding:20px;background:#111c27;border-radius:0 12px 12px 0}.step b{color:var(--gold)}.step p{font-size:13px;color:var(--muted);line-height:1.8}.plans{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-top:30px}.plan{display:flex;flex-direction:column;gap:13px}.plan.popular{border:2px solid var(--gold);background:linear-gradient(160deg,#302315,#111c27 55%)}.plan h3{margin:0;font-size:16px}.amount{font-size:31px;font-weight:800}.plan small{color:var(--muted)}.plan ul{padding-left:18px;font-size:12px;color:#d2dbe5;line-height:2.1}.plan .btn{margin-top:auto}.tag{color:var(--gold);font-size:11px;font-weight:800}.faq{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:28px}.faq-item h3{font-size:14px;margin:0 0 10px}.contact{display:grid;grid-template-columns:1fr 1fr;gap:25px;align-items:center}.contact-panel{border:1px solid #364653;border-radius:16px;background:#13212c;padding:25px}.contact-panel p{color:var(--muted);line-height:1.8}.contact-panel a{color:var(--gold);font-weight:800}.disclaimer{font-size:12px;line-height:1.8;color:var(--muted)}footer{padding:28px 0;border-top:1px solid var(--line);color:var(--muted);font-size:12px}.foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:18px}.footlinks{display:flex;gap:15px;flex-wrap:wrap}@media(max-width:1000px){.plans{grid-template-columns:repeat(2,1fr)}}@media(max-width:700px){.wrap{width:calc(100% - 28px)}.top{min-height:70px;flex-wrap:wrap;padding:12px 0}.brand{font-size:18px}nav{gap:10px;flex-wrap:wrap}nav .hide-mobile{display:none}.hero{padding:36px 0 48px}.hero h1{letter-spacing:-1px}.hero-image{margin-top:23px}.split,.cards,.steps,.plans,.faq,.contact{grid-template-columns:1fr}section{padding:53px 0}.feature-panel{padding:22px}}\n</style></head><body><header><div class="wrap top"><a class="brand" href="/"><span class="mark">⌕</span>StockFinder<em>Pro</em></a><nav><a class="hide-mobile" href="#features">Features</a><a href="#pricing">Plans</a><a class="hide-mobile" href="#faq">FAQs</a><a href="/login">Login</a><a class="btn gold" href="/signup">Get Started</a></nav></div></header><main><div class="hero"><div class="wrap"><div class="eyebrow">Professional Indian equity screening platform</div><h1>Discover intraday setups.<br><span>Map swing trading zones.</span></h1><p class="lead">From fast-moving intraday opportunities to higher-timeframe demand and supply zones, StockFinder Pro brings your stock screening workflow into one powerful, organized terminal. Scan, shortlist and verify setups with clarity.</p><div class="actions"><a class="btn gold" href="#pricing">Explore Subscription Plans →</a><a class="btn" href="/login">Already a member? Login</a></div><div class="pill-row"><span class="pill">⚡ Intraday price action</span><span class="pill">▤ Demand &amp; Supply Zones</span><span class="pill">◉ Fresh &amp; Tested Zones</span><span class="pill">↗ EMA 9/20 Screening</span><span class="pill">▦ Multiple Timeframes</span></div><div class="hero-image"><img src="/landing-hero.png" alt="Illustrative StockFinder Pro trading platform showing intraday charts and swing demand and supply zones"><div class="image-caption">Concept illustration · Not a live platform screenshot or trading signal</div></div></div></div><section id="features"><div class="wrap"><div class="kicker">Built around your trading style</div><h2>Intraday speed. Swing trading structure.</h2><p class="desc">Two complementary workflows in one terminal. Discover potential candidates quickly, then validate them using your own chart and risk analysis.</p><div class="split"><article class="feature-panel goldline"><div class="symbol">⚡</div><div class="kicker">For active day traders</div><h3>Intraday Stock Screener</h3><p>Identify stocks worth watching during the trading session using price-action and trend filters.</p><ul><li>Open = High and Open = Low screening</li><li>9/20 EMA trend and crossover analysis</li><li>Breakout, pullback and momentum candidates</li><li>F&amp;O and supported equity universes</li><li>Sector strength and market movers</li></ul></article><article class="feature-panel green"><div class="symbol">▤</div><div class="kicker">For structured swing traders</div><h3>Demand &amp; Supply Zone Screener</h3><p>Shortlist potential higher-timeframe zones and review price reaction around meaningful areas.</p><ul><li>RBR, DBR, RBD and DBD structures</li><li>Fresh and previously tested zone filters</li><li>Daily, weekly, monthly, quarterly and half-yearly views</li><li>Zone boundaries and indicative risk levels</li><li>Structured zones with up to two base candles</li></ul></article></div></div></section><section><div class="wrap"><div class="kicker">Why StockFinder Pro</div><h2>Less searching. More focused chart review.</h2><div class="cards"><article class="card"><span class="ico">⌕</span><strong>Smart Stock Discovery</strong><p>Bring relevant stocks into a single shortlist instead of manually opening dozens of charts.</p></article><article class="card"><span class="ico">▱</span><strong>Zone Status Filters</strong><p>Separate fresh zone candidates from zones that have already been tested.</p></article><article class="card"><span class="ico">◷</span><strong>Multiple Timeframes</strong><p>Compare intraday conditions with higher-timeframe swing trading structures.</p></article><article class="card"><span class="ico">↗</span><strong>Trend &amp; Momentum</strong><p>Combine EMA analysis and price action for an organized intraday workflow.</p></article><article class="card"><span class="ico">▦</span><strong>Sector Overview</strong><p>Monitor strength and weakness across supported market sectors and stock universes.</p></article><article class="card"><span class="ico">◈</span><strong>Professional Terminal</strong><p>Clean, responsive layouts designed for desktop and mobile market review.</p></article></div></div></section><section><div class="wrap"><div class="kicker">Getting started</div><h2>Three steps to a focused workflow.</h2><div class="steps"><div class="step"><b>01 · Create your account</b><p>Sign up once, select a plan and complete secure payment verification.</p></div><div class="step"><b>02 · Choose your screener</b><p>Explore intraday setups or swing demand and supply zones with your preferred filters.</p></div><div class="step"><b>03 · Validate before trading</b><p>Review chart structure, liquidity, stop-loss and risk independently before placing a trade.</p></div></div></div></section><section id="pricing"><div class="wrap"><div class="kicker">Membership</div><h2>Choose your StockFinder Pro access.</h2><p class="desc">All plans provide access to supported intraday and demand &amp; supply screening features for the selected period. Payments are processed through Razorpay.</p><div class="plans"><article class="plan"><h3>Monthly</h3><div class="amount">₹499</div><small>1 month</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=monthly">Choose Monthly</a></article><article class="plan popular"><div class="tag">POPULAR CHOICE</div><h3>Quarterly</h3><div class="amount">₹1,199</div><small>3 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn gold" href="/checkout?plan=quarterly">Choose Quarterly</a></article><article class="plan"><h3>Half-Yearly</h3><div class="amount">₹2,499</div><small>6 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=halfyearly">Choose Half-Yearly</a></article><article class="plan"><h3>Yearly</h3><div class="amount">₹4,999</div><small>12 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=yearly">Choose Yearly</a></article></div><p class="disclaimer">Access is activated only after verified payment. Existing members with an active subscription can log in without paying again. Displayed prices match the current application configuration.</p></div></section><section id="faq"><div class="wrap"><div class="kicker">FAQs</div><h2>Know before you subscribe.</h2><div class="faq"><article class="faq-item"><h3>Is this an automated trading or brokerage service?</h3><p>No. StockFinder Pro is an analytical screening tool, not a broker or automated order execution platform.</p></article><article class="faq-item"><h3>Are the setups guaranteed to be profitable?</h3><p>No. Results may be delayed or incomplete and do not guarantee outcomes. Always independently verify signals and manage risk.</p></article><article class="faq-item"><h3>Do I need to pay each time I log in?</h3><p>No. A verified active membership remains valid until its expiry date. Payment is needed when a subscription is not active.</p></article><article class="faq-item"><h3>Can I use the screener on PC and mobile?</h3><p>The interface supports both. Sign in separately on each device using your registered account.</p></article></div></div></section><section id="contact"><div class="wrap contact"><div><div class="kicker">Support</div><h2>Need help getting started?</h2><p class="desc">For login, payment or membership questions, contact support with your registered email and a brief description. Never share passwords or OTPs.</p></div><div class="contact-panel"><h3>StockFinder Pro Support</h3>{% if support_email %}<p>Email our support team:</p><a href="mailto:{{ support_email }}?subject=StockFinder%20Pro%20Support">{{ support_email }}</a>{% else %}<p>Support email will appear here once the platform owner configures <code>SUPPORT_EMAIL</code>.</p>{% endif %}</div></div></section></main><footer><div class="wrap foot"><span>© <span id="year"></span> StockFinder Pro. All rights reserved.</span><div class="footlinks"><a href="#features">Features</a><a href="#pricing">Plans</a><a href="#faq">FAQs</a><a href="/login">Login</a></div><div class="disclaimer">For analytical and educational use only. Not investment advice. Trading involves risk.</div></div></footer><script>document.getElementById(\'year\').textContent=new Date().getFullYear()</script></body></html>'
+LANDING_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="StockFinder Pro — intraday equity screening and demand & supply zone discovery for swing traders."><title>StockFinder Pro | Intraday & Swing Trading Screener</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"><style>\n:root{--bg:#070b10;--surface:#101923;--surface2:#151f2b;--line:#263341;--white:#f6f8fb;--muted:#a2b1c0;--gold:#ffab22;--green:#31d998;--red:#ff6479}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--white);font-family:\'Plus Jakarta Sans\',sans-serif}a{text-decoration:none;color:inherit}.wrap{max-width:1200px;width:calc(100% - 42px);margin:auto}header{position:sticky;top:0;z-index:20;background:#080e15ed;backdrop-filter:blur(18px);border-bottom:1px solid #263341}.top{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:20px}.brand{font-size:22px;font-weight:800;letter-spacing:-1px;white-space:nowrap}.brand em{color:var(--gold);font-style:normal}.brand .mark{color:var(--gold);margin-right:9px}nav{display:flex;align-items:center;gap:24px;font-size:13px;font-weight:700}nav a:hover{color:var(--gold)}.btn{display:inline-flex;justify-content:center;align-items:center;min-height:46px;padding:13px 21px;border-radius:10px;border:1px solid #41505e;font-weight:800;font-size:13px;background:#17232e;transition:transform .2s,border-color .2s}.btn:hover{transform:translateY(-2px);border-color:var(--gold)}.btn.gold{background:linear-gradient(135deg,#ffc04e,#ff9810);border-color:#ffae29;color:#10131a}.hero{background:radial-gradient(ellipse at 70% 0%,#59330d44,transparent 45%),#070b10;padding:44px 0 60px}.eyebrow,.kicker{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase}.hero h1{font-size:clamp(36px,4.9vw,66px);line-height:1.12;letter-spacing:-2px;margin:14px 0 18px;max-width:850px}.hero h1 span{color:var(--gold)}.lead{font-size:16px;line-height:1.8;color:var(--muted);max-width:770px;margin:0 0 24px}.actions{display:flex;flex-wrap:wrap;gap:12px}.hero-image{position:relative;margin-top:30px;border-radius:20px;overflow:hidden;border:1px solid #5d4628;box-shadow:0 26px 90px #0009}.hero-image img{display:block;width:100%;height:auto}.image-caption{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(transparent,#03080de8);padding:30px 18px 12px;text-align:right;color:#b3c0cb;font-size:11px}.pill-row{display:flex;flex-wrap:wrap;gap:9px;margin-top:22px}.pill{font-size:12px;font-weight:700;border:1px solid #364453;border-radius:30px;background:#101a24;padding:9px 13px;color:#cbd5df}section{padding:75px 0;border-top:1px solid #1e2a36}h2{font-size:clamp(29px,3.7vw,44px);letter-spacing:-1.3px;margin:12px 0}.desc{max-width:760px;color:var(--muted);line-height:1.85;font-size:14px}.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:30px}.feature-panel{border:1px solid #334150;border-radius:18px;background:linear-gradient(145deg,#162331,#0d151e);padding:30px}.feature-panel.green{border-top:3px solid var(--green)}.feature-panel.goldline{border-top:3px solid var(--gold)}.feature-panel h3{font-size:25px;letter-spacing:-.7px;margin:14px 0}.feature-panel p{font-size:14px;line-height:1.8;color:var(--muted)}.feature-panel ul{padding-left:20px;color:#d5dce4;line-height:2.2;font-size:13px}.feature-panel .symbol{font-size:30px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin-top:28px}.card,.plan,.faq-item{background:#111c27;border:1px solid #2a3948;border-radius:15px;padding:24px}.card strong{font-size:16px}.card .ico{font-size:27px;color:var(--gold);display:block;margin-bottom:14px}.card p,.faq-item p{font-size:13px;color:var(--muted);line-height:1.8}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:26px}.step{border-left:3px solid var(--gold);padding:20px;background:#111c27;border-radius:0 12px 12px 0}.step b{color:var(--gold)}.step p{font-size:13px;color:var(--muted);line-height:1.8}.plans{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-top:30px}.plan{display:flex;flex-direction:column;gap:13px}.plan.popular{border:2px solid var(--gold);background:linear-gradient(160deg,#302315,#111c27 55%)}.plan h3{margin:0;font-size:16px}.amount{font-size:31px;font-weight:800}.plan small{color:var(--muted)}.plan ul{padding-left:18px;font-size:12px;color:#d2dbe5;line-height:2.1}.plan .btn{margin-top:auto}.tag{color:var(--gold);font-size:11px;font-weight:800}.faq{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:28px}.faq-item h3{font-size:14px;margin:0 0 10px}.contact{display:grid;grid-template-columns:1fr 1fr;gap:25px;align-items:center}.contact-panel{border:1px solid #364653;border-radius:16px;background:#13212c;padding:25px}.contact-panel p{color:var(--muted);line-height:1.8}.contact-panel a{color:var(--gold);font-weight:800}.disclaimer{font-size:12px;line-height:1.8;color:var(--muted)}footer{padding:28px 0;border-top:1px solid var(--line);color:var(--muted);font-size:12px}.foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:18px}.footlinks{display:flex;gap:15px;flex-wrap:wrap}@media(max-width:1000px){.plans{grid-template-columns:repeat(2,1fr)}}@media(max-width:700px){.wrap{width:calc(100% - 28px)}.top{min-height:70px;flex-wrap:wrap;padding:12px 0}.brand{font-size:18px}nav{gap:10px;flex-wrap:wrap}nav .hide-mobile{display:none}.hero{padding:36px 0 48px}.hero h1{letter-spacing:-1px}.hero-image{margin-top:23px}.split,.cards,.steps,.plans,.faq,.contact{grid-template-columns:1fr}section{padding:53px 0}.feature-panel{padding:22px}}\n</style></head><body><header><div class="wrap top"><a class="brand" href="/"><span class="mark">⌕</span>StockFinder<em>Pro</em></a><nav><a class="hide-mobile" href="#features">Features</a><a href="#pricing">Plans</a><a class="hide-mobile" href="#faq">FAQs</a><a href="/login">Login</a><a class="btn gold" href="/signup">Get Started</a></nav></div></header><main><div class="hero"><div class="wrap"><div class="eyebrow">Professional Indian equity screening platform</div><h1>Discover intraday setups.<br><span>Map swing trading zones.</span></h1><p class="lead">From fast-moving intraday opportunities to higher-timeframe demand and supply zones, StockFinder Pro brings your stock screening workflow into one powerful, organized terminal. Scan, shortlist and verify setups with clarity.</p><div class="actions"><a class="btn gold" href="#pricing">Explore Subscription Plans →</a><a class="btn" href="/login">Already a member? Login</a></div><div class="pill-row"><span class="pill">⚡ Intraday price action</span><span class="pill">▤ Demand &amp; Supply Zones</span><span class="pill">◉ Fresh &amp; Tested Zones</span><span class="pill">↗ EMA 9/20 Screening</span><span class="pill">▦ Multiple Timeframes</span></div><div class="hero-image"><img src="/landing-hero.png" alt="Illustrative StockFinder Pro trading platform showing intraday charts and swing demand and supply zones"><div class="image-caption">Concept illustration · Not a live platform screenshot or trading signal</div></div></div></div><section id="features"><div class="wrap"><div class="kicker">Built around your trading style</div><h2>Intraday speed. Swing trading structure.</h2><p class="desc">Two complementary workflows in one terminal. Discover potential candidates quickly, then validate them using your own chart and risk analysis.</p><div class="split"><article class="feature-panel goldline"><div class="symbol">⚡</div><div class="kicker">For active day traders</div><h3>Intraday Stock Screener</h3><p>Identify stocks worth watching during the trading session using price-action and trend filters.</p><ul><li>Open = High and Open = Low screening</li><li>9/20 EMA trend and crossover analysis</li><li>Breakout, pullback and momentum candidates</li><li>F&amp;O and supported equity universes</li><li>Sector strength and market movers</li></ul></article><article class="feature-panel green"><div class="symbol">▤</div><div class="kicker">For structured swing traders</div><h3>Demand &amp; Supply Zone Screener</h3><p>Shortlist potential higher-timeframe zones and review price reaction around meaningful areas.</p><ul><li>RBR, DBR, RBD and DBD structures</li><li>Fresh and previously tested zone filters</li><li>Daily, weekly, monthly, quarterly and half-yearly views</li><li>Zone boundaries and indicative risk levels</li><li>Structured zones with up to two base candles</li></ul></article></div></div></section><section><div class="wrap"><div class="kicker">Why StockFinder Pro</div><h2>Less searching. More focused chart review.</h2><div class="cards"><article class="card"><span class="ico">⌕</span><strong>Smart Stock Discovery</strong><p>Bring relevant stocks into a single shortlist instead of manually opening dozens of charts.</p></article><article class="card"><span class="ico">▱</span><strong>Zone Status Filters</strong><p>Separate fresh zone candidates from zones that have already been tested.</p></article><article class="card"><span class="ico">◷</span><strong>Multiple Timeframes</strong><p>Compare intraday conditions with higher-timeframe swing trading structures.</p></article><article class="card"><span class="ico">↗</span><strong>Trend &amp; Momentum</strong><p>Combine EMA analysis and price action for an organized intraday workflow.</p></article><article class="card"><span class="ico">▦</span><strong>Sector Overview</strong><p>Monitor strength and weakness across supported market sectors and stock universes.</p></article><article class="card"><span class="ico">◈</span><strong>Professional Terminal</strong><p>Clean, responsive layouts designed for desktop and mobile market review.</p></article></div></div></section><section><div class="wrap"><div class="kicker">Getting started</div><h2>Three steps to a focused workflow.</h2><div class="steps"><div class="step"><b>01 · Create your account</b><p>Sign up once, select a plan and complete secure payment verification.</p></div><div class="step"><b>02 · Choose your screener</b><p>Explore intraday setups or swing demand and supply zones with your preferred filters.</p></div><div class="step"><b>03 · Validate before trading</b><p>Review chart structure, liquidity, stop-loss and risk independently before placing a trade.</p></div></div></div></section><section id="pricing"><div class="wrap"><div class="kicker">Membership</div><h2>Choose your StockFinder Pro access.</h2><p class="desc">All plans provide access to supported intraday and demand &amp; supply screening features for the selected period. Payments are processed through Razorpay.</p><div class="plans"><article class="plan"><h3>Monthly</h3><div class="amount">₹999</div><small>1 month</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=monthly">Choose Monthly</a></article><article class="plan"><h3>Quarterly</h3><div class="amount">₹1,499</div><small>3 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=quarterly">Choose Quarterly</a></article><article class="plan"><h3>Half-Yearly</h3><div class="amount">₹2,999</div><small>6 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=halfyearly">Choose Half-Yearly</a></article><article class="plan popular"><div class="tag">BEST VALUE · SAVE 58%</div><h3>Yearly</h3><div class="amount">₹4,999</div><small>12 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn gold" href="/checkout?plan=yearly">Choose Yearly</a></article></div><p class="disclaimer">Access is activated only after verified payment. Existing members with an active subscription can log in without paying again. Displayed prices match the current application configuration.</p></div></section><section id="faq"><div class="wrap"><div class="kicker">FAQs</div><h2>Know before you subscribe.</h2><div class="faq"><article class="faq-item"><h3>Is this an automated trading or brokerage service?</h3><p>No. StockFinder Pro is an analytical screening tool, not a broker or automated order execution platform.</p></article><article class="faq-item"><h3>Are the setups guaranteed to be profitable?</h3><p>No. Results may be delayed or incomplete and do not guarantee outcomes. Always independently verify signals and manage risk.</p></article><article class="faq-item"><h3>Do I need to pay each time I log in?</h3><p>No. A verified active membership remains valid until its expiry date. Payment is needed when a subscription is not active.</p></article><article class="faq-item"><h3>Can I use the screener on PC and mobile?</h3><p>The interface supports both. Sign in separately on each device using your registered account.</p></article></div></div></section><section id="contact"><div class="wrap contact"><div><div class="kicker">Support</div><h2>Need help getting started?</h2><p class="desc">For login, payment or membership questions, contact support with your registered email and a brief description. Never share passwords or OTPs.</p></div><div class="contact-panel"><h3>StockFinder Pro Support</h3>{% if support_email %}<p>Email our support team:</p><a href="mailto:{{ support_email }}?subject=StockFinder%20Pro%20Support">{{ support_email }}</a>{% else %}<p>Support email will appear here once the platform owner configures <code>SUPPORT_EMAIL</code>.</p>{% endif %}</div></div></section></main><footer><div class="wrap foot"><span>© <span id="year"></span> StockFinder Pro. All rights reserved.</span><div class="footlinks"><a href="#features">Features</a><a href="#pricing">Plans</a><a href="#faq">FAQs</a><a href="/login">Login</a></div><div class="disclaimer">For analytical and educational use only. Not investment advice. Trading involves risk.</div></div></footer><script>document.getElementById(\'year\').textContent=new Date().getFullYear()</script></body></html>'
 
 LOGIN_PAGE_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -2019,8 +2082,8 @@ body{min-height:100dvh!important;height:auto!important;background:radial-gradien
       </div>
       <button type="submit" class="btn-login">Login to Terminal 🚀</button>
     </form>
-    <a href="/signup" class="back-link">New to StockFinder Pro? Create an account</a>
-    <div style="display:flex;justify-content:center;gap:17px;flex-wrap:wrap;margin-top:22px;font-size:12px"><a href="/#features" style="color:#9fb0bd">Features</a><a href="/#pricing" style="color:#9fb0bd">Plans</a><a href="/#contact" style="color:#9fb0bd">Contact Support</a><a href="/" style="color:#9fb0bd">Home</a></div>
+    <a href="{{ url_for('signup', plan=session.get('selected_plan')) if session.get('selected_plan') else url_for('plans_page') }}" class="back-link">New to StockFinder Pro? Create an account</a>
+    <div style="display:flex;justify-content:center;gap:17px;flex-wrap:wrap;margin-top:22px;font-size:12px"><a href="/#features" style="color:#9fb0bd">Features</a><a href="/plans" style="color:#9fb0bd">Plans</a><a href="/#contact" style="color:#9fb0bd">Contact Support</a><a href="/" style="color:#9fb0bd">Home</a></div>
   </div>
 </body>
 </html>
@@ -2222,6 +2285,11 @@ def landing_page():
     # Login/signup routes handle subscription-based redirects separately.
     return render_template_string(LANDING_PAGE_HTML, support_email=os.getenv("SUPPORT_EMAIL", "").strip())
 
+@app.route("/plans")
+def plans_page():
+    session.pop("selected_plan", None)
+    return redirect(url_for("landing_page", _anchor="plans"))
+
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
     if request.method == "POST":
@@ -2250,11 +2318,16 @@ def signup():
         
         chosen_plan = request.form.get('plan') or session.get('selected_plan')
         establish_device_login(new_user)
-        if is_admin(new_user): return redirect(url_for('admin_console'))
-        return redirect(url_for('terminal_app')) if active_subscription(new_user) else redirect(url_for('landing_page') + '#pricing')
+        if is_admin(new_user):
+            return redirect(url_for('admin_console'))
+        if active_subscription(new_user):
+            return redirect(url_for('terminal_app'))
+        if access_setting('payments') and chosen_plan in PLAN_DETAILS:
+            return redirect(url_for('checkout', plan=chosen_plan))
+        return redirect(url_for('subscription_details'))
     selected = request.args.get('plan', '')
     if selected in PLAN_DETAILS: session['selected_plan'] = selected
-    else: session.pop('selected_plan', None)
+    else: selected = session.get('selected_plan', '')
     return render_template_string(SIGNUP_PAGE_HTML, plan=selected)
 
 @app.route("/login", methods=["GET", "POST"])
@@ -2273,11 +2346,18 @@ def login_page():
             password_match = check_password_hash(user.password, password)
             print(f"🔍 User found in DB. Password Match: {password_match}")
             if password_match:
-                chosen_plan = session.get('selected_plan', 'monthly')
+                chosen_plan = session.get('selected_plan')
                 establish_device_login(user)
-                if is_admin(user): return redirect(url_for('admin_console'))
-                return redirect(url_for('terminal_app')) if active_subscription(user) else redirect(url_for('landing_page') + '#pricing')
+                if is_admin(user):
+                    return redirect(url_for('admin_console'))
+                if active_subscription(user):
+                    return redirect(url_for('terminal_app'))
+                if access_setting('payments') and chosen_plan in PLAN_DETAILS:
+                    return redirect(url_for('checkout', plan=chosen_plan))
+                return redirect(url_for('subscription_details'))
             
+        if not user and access_setting("payments") and not session.get("selected_plan"):
+            return redirect(url_for("plans_page"))
         return render_template_string(LOGIN_PAGE_HTML, error="Invalid email or password!")
     return render_template_string(LOGIN_PAGE_HTML)
 
@@ -2404,10 +2484,10 @@ def subscription_details():
     now = datetime.utcnow()
     days = max(0,__import__('math').ceil((sub.expires_at-now).total_seconds()/86400)) if sub else 0
     return _detail_page('My Subscription','Plan validity and renewal options.',
-        '<h2>Membership</h2><p><b>Current plan:</b> {{ plan }}</p><p><b>Status:</b> {{ status }}</p><p><b>Days remaining:</b> {{ days }}</p><p><b>Expiry (UTC):</b> {{ expiry }}</p><h2>Renew or extend</h2><div class="plan-grid">{% for key,plan in plans.items() %}<div class="plan"><strong>{{ key|title }}</strong><div class="price">₹{{ plan }}</div><a class="btn" href="/checkout?plan={{ key }}&renew=1">Choose plan</a></div>{% endfor %}</div>',
-        plan=sub.plan.title() if sub else 'None', status='Active' if sub and sub.expires_at>now else 'Inactive / Expired',
-        days=days, expiry=sub.expires_at.strftime('%d %b %Y %H:%M') if sub else '—',
-        plans={'monthly':'499','quarterly':'1,199','halfyearly':'2,499','yearly':'4,999'})
+        '<h2>Membership</h2><p><b>Email:</b> {{ email }}</p>{% if status == \'Expired\' %}<p role="alert" style="color:#f59e0b">Your subscription has expired. Please renew your plan to reopen the screener.</p>{% elif status == \'Not subscribed\' %}<p>Choose a subscription to access the screener.</p>{% endif %}<p><b>Current plan:</b> {{ plan }}</p><p><b>Status:</b> {{ status }}</p><p><b>Days remaining:</b> {{ days }}</p><p><b>Expiry (IST):</b> {{ expiry }}</p><h2>Renew or extend</h2><div class="plan-grid">{% for key,plan in plans.items() %}<div class="plan"><strong>{{ key|title }}</strong><div class="price">₹{{ plan }}</div><a class="btn" href="/checkout?plan={{ key }}&renew=1">Choose plan</a></div>{% endfor %}</div>',
+        email=user.email, plan=sub.plan.title() if sub else 'None', status=('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed',
+        days=days, expiry=sub.expires_at.replace(tzinfo=timezone.utc).astimezone(pytz.timezone('Asia/Kolkata')).strftime('%d %b %Y %H:%M') if sub else '—',
+        plans={'monthly':'999','quarterly':'1,499','halfyearly':'2,999','yearly':'4,999'})
 
 @app.route('/account/billing')
 def billing_details():
@@ -2490,7 +2570,7 @@ def account_page():
     active = bool(sub and sub.expires_at > datetime.utcnow())
     remaining = max(0, (sub.expires_at - datetime.utcnow()).total_seconds()) if sub else 0
     days_left = int(__import__('math').ceil(remaining / 86400))
-    plan_info = {'monthly':('Monthly','499'), 'quarterly':('Quarterly','1,199'), 'halfyearly':('Half-Yearly','2,499'), 'yearly':('Yearly','4,999')}
+    plan_info = {'monthly':('Monthly','999'), 'quarterly':('Quarterly','1,499'), 'halfyearly':('Half-Yearly','2,999'), 'yearly':('Yearly','4,999')}
     plan_name, price = plan_info.get(sub.plan, (sub.plan.title(), '—')) if sub else ('No plan', '—')
     plans = {k: {'name':v[0], 'price':v[1], 'duration':str(PLAN_DETAILS[k][1])+' month(s)'} for k,v in plan_info.items()}
     payments = Payment.query.filter_by(user_id=user.id).order_by(Payment.created_at.desc()).limit(50).all()
@@ -2679,7 +2759,17 @@ def terminal_app():
     if not current_user():
         return redirect(url_for('login_page'))
     if not active_subscription(current_user()):
-        return redirect(url_for('landing_page') + '#pricing')
+        return redirect(url_for('subscription_details'))
+    user = current_user()
+    sub = Subscription.query.filter_by(user_id=user.id).first()
+    if sub and not is_admin(user):
+        from markupsafe import escape
+        expiry = sub.expires_at.replace(tzinfo=timezone.utc).astimezone(pytz.timezone('Asia/Kolkata')).strftime('%d %b %Y, %I:%M %p IST')
+        remaining = max(0, math.ceil((sub.expires_at-datetime.utcnow()).total_seconds()/86400))
+        banner = '<div id="sfp-membership" style="position:fixed;bottom:12px;right:12px;z-index:9999;background:#10232b;color:#e6f4ef;padding:10px 14px;border:1px solid #30b88a;border-radius:10px;font:12px system-ui;max-width:calc(100vw - 24px)">' + str(escape(user.email)) + ' · ' + str(escape(sub.plan.title())) + ' · ' + str(remaining) + ' days left<br>Expires: ' + expiry + ' · <a style="color:#53e6b1" href="/account/subscription">Manage plan</a> <button aria-label="Close" onclick="this.parentNode.hidden=true">×</button></div>'
+        script = "<script>setTimeout(function(){location.replace('/account/subscription')}," + str(min(2147483647,max(0,int((sub.expires_at-datetime.utcnow()).total_seconds()*1000)))) + ");</script>" if (sub.expires_at-datetime.utcnow()).total_seconds() < 2147483 else ''
+        html = Path(basedir, 'index.html').read_text(encoding='utf-8')
+        return html.replace('</body>', banner + script + '</body>', 1) if '</body>' in html else html + banner + script
     return send_from_directory(basedir, 'index.html')
 
 @app.route("/logout")
@@ -2703,9 +2793,9 @@ def prevent_auth_page_caching(response):
 @app.before_request
 def restrict_private_access():
     path = request.path
-    if path in ('/', '/landing-hero.png', '/healthz', '/logout'):
+    if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout'):
         return None
-    if path in ('/account','/account/profile','/account/subscription','/account/billing','/checkout') and is_admin(current_user()):
+    if path in ('/account','/account/profile','/account/subscription','/account/billing') and is_admin(current_user()):
         return redirect(url_for('admin_console'))
     if path == '/checkout' and not access_setting('payments'):
         return 'Payments are temporarily disabled during private beta.', 503
@@ -2715,12 +2805,14 @@ def restrict_private_access():
     if path in ('/login', '/signup', '/forgot-password', '/verify-otp', '/reset-password'):
         if request.method == 'POST' and path in ('/login', '/signup', '/forgot-password'):
             if not email_allowed(request.form.get('email', '')):
+                if path == "/login" and access_setting("payments") and not session.get("selected_plan"):
+                    return redirect(url_for("plans_page"))
                 return render_template_string(LOGIN_PAGE_HTML if path == '/login' else (FORGOT_PASSWORD_HTML if path == '/forgot-password' else SIGNUP_PAGE_HTML), error=PRIVATE_MESSAGE), 403
         return None
     user = current_user()
     if user and not email_allowed(user.email):
         return jsonify(message=PRIVATE_MESSAGE), 403
-    if not user and not access_setting('public') and path != '/admin/access':
+    if not user and not access_setting('public') and path not in ('/admin/access', '/checkout'):
         if path.startswith('/api/'):
             return jsonify(message='Login required'), 401
         return redirect(url_for('login_page'))
@@ -2733,11 +2825,15 @@ def admin_console():
     if not user: return redirect(url_for('login_page'))
     if not is_admin(user): abort(403)
     users = User.query.order_by(User.created_at.desc()).all()
-    subs = Subscription.query.filter(Subscription.expires_at > datetime.utcnow()).all()
+    subs = Subscription.query.all()
+    now = datetime.utcnow()
+    sub_map = {r.user_id:r for r in subs}
+    email_map = {u.id:u.email for u in users}
+    active_count = sum(r.expires_at > now for r in subs)
     payments = Payment.query.order_by(Payment.created_at.desc()).all()
     active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
     paid = [p for p in payments if p.status in ('paid','captured','success')]
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>Active subscriptions</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Plan</th><th>Expiry (UTC)</th></tr>{% for r in subs %}<tr><td>{{r.user_id}}</td><td>{{r.plan}}</td><td>{{r.expires_at}}</td></tr>{% else %}<tr><td colspan="3">No active paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>User ID</th><th>Amount</th><th>Status</th></tr>{% for p in payments[:100] %}<tr><td>{{p.user_id}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td></tr>{% else %}<tr><td colspan="3">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',len(subs)),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
 
 
 def end_login_session(rec, reason):
@@ -2854,7 +2950,7 @@ def protect_market_apis():
     if not active_subscription(current_user()):
         return jsonify({
             "status": "error",
-            "message": "Active subscription required"
+            "message": "Active subscription required. Please renew your plan.", "redirect": "/account/subscription"
         }), 403
 
 @app.route('/checkout')
@@ -2906,7 +3002,7 @@ CHECKOUT_HTML = """<!doctype html><html><head><meta name="viewport" content="wid
 <title>Secure Checkout - Stock Finder Pro</title><script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <style>body{background:radial-gradient(ellipse at 75% 0%,#12352d,#070d12 60%);color:#eef4f7;font-family:Plus Jakarta Sans,Arial,sans-serif;text-align:center;padding:70px 16px;min-height:100vh}button{background:#f6aa2a;color:#101820;font-weight:800;border:0;border-radius:9px;padding:14px 24px;font-weight:bold;cursor:pointer}a{color:#ff9e0b}</style></head>
 <body><h2>Stock Finder Pro</h2><p>Selected plan: {{plan|title}} — ₹{{'%.2f'|format(amount/100)}}</p>
-<button id="pay">Open Razorpay Payment</button><p id="status"></p><p><a href="/#pricing">Change plan</a></p>
+<button id="pay">Open Razorpay Payment</button><p id="status"></p><p><a href="/#plans">Change plan</a></p>
 <script>
 const opts={key:{{key_id|tojson}},amount:{{amount|tojson}},currency:'INR',name:'Stock Finder Pro',
  description:{{(plan+' plan')|tojson}},order_id:{{order_id|tojson}},prefill:{email:{{email|tojson}}},
@@ -2964,34 +3060,38 @@ def get_watchlist():
     user = current_user()
     if not user or not user.watchlist:
         return jsonify({"status": "success", "data": []})
-    symbols = [s.strip().upper() for s in user.watchlist.split(",") if s.strip()]
+    symbols = [s.strip().upper() for s in (user.watchlist or '').split(",") if s.strip()]
     return jsonify({"status": "success", "data": symbols})
 
 @app.route("/api/watchlist/toggle", methods=["POST"])
+@app.route("/api/watchlist/clear", methods=["POST"])
 def toggle_watchlist():
-    if not current_user():
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
-    data = request.json
-    symbol = data.get('symbol')
-    if not symbol:
-        return jsonify({"status": "error", "message": "Symbol required"}), 400
-    
-    symbol = symbol.strip().upper()
     user = current_user()
-    if not user:
-        return jsonify({"status": "error", "message": "User not found"}), 404
-
-    current_symbols = [s.strip().upper() for s in user.watchlist.split(",") if s.strip()]
-    if symbol in current_symbols:
-        current_symbols.remove(symbol)
-        action = "removed"
-    else:
-        current_symbols.append(symbol)
-        action = "added"
-
-    user.watchlist = ",".join(current_symbols)
-    db.session.commit()
-    return jsonify({"status": "success", "action": action, "symbol": symbol, "data": current_symbols})
+    if not user: return jsonify(status='error', message='Unauthorized'), 401
+    if not request.is_json or request.headers.get('X-SFP-Watchlist') != '1':
+        return jsonify(status='error', message='Invalid request'), 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict): return jsonify(status='error', message='Invalid request'), 400
+    try:
+        user = User.query.filter_by(id=user.id).with_for_update().first()
+        symbols = list(dict.fromkeys(x.strip().upper() for x in (user.watchlist or '').split(',') if x.strip()))
+        if request.path.endswith('/clear'):
+            symbols = []
+        else:
+            symbol = str(data.get('symbol','')).strip().upper()
+            if not re.fullmatch(r'[A-Z0-9&._ -]{1,50}', symbol):
+                return jsonify(status='error', message='Invalid symbol'), 400
+            if data.get('saved') is True:
+                if symbol not in symbols: symbols.append(symbol)
+            elif data.get('saved') is False:
+                symbols = [x for x in symbols if x != symbol]
+            else: return jsonify(status='error', message='Invalid saved state'), 400
+        user.watchlist = ','.join(symbols)
+        db.session.commit()
+        return jsonify(status='success', data=symbols)
+    except Exception:
+        db.session.rollback()
+        return jsonify(status='error', message='Watchlist update failed'), 500
 
 @app.route("/api/smart-orb", methods=["GET"])
 def get_smart_orb():
@@ -3034,7 +3134,7 @@ def get_smart_orb():
     except Exception:
         return jsonify({"status": "success", "data": []})
 
-ZONE_ALGORITHM_VERSION = 'v24_rounded_impulse_safe_metrics'
+ZONE_ALGORITHM_VERSION = 'v27_exact_pattern_names'
 
 def _zone_store_key(univ_key, tf):
     suffix = ''
@@ -3053,7 +3153,7 @@ ZONE_JOB_TTL = 600
 # Scans run before the user clicks; requests serve stored results immediately.
 # Prewarm is opt-in on local Windows, so it does not spawn per Gunicorn worker.
 PRECOMPUTE_UNIVERSES = tuple(x.strip().upper() for x in os.getenv('SFP_PRECOMPUTE_UNIVERSES', 'FO').split(',') if x.strip())
-PRECOMPUTE_TIMEFRAMES = ('month', 'quarter', 'halfyear', 'day', 'week')
+PRECOMPUTE_TIMEFRAMES = ('15minute', '125minute', 'month', 'quarter', 'halfyear', 'day', 'week')
 PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '21600'))
 PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
@@ -3070,7 +3170,16 @@ def _stored_zone_snapshot(univ_key, tf):
         print('Zone snapshot read:', type(exc).__name__, str(exc)[:120])
     return None, None
 
+def zone_universe(items):
+    result = list(items)
+    known = {x['symbol'] for x in result}
+    for idx in MARKET_INDICES[:3]:
+        if idx['symbol'] not in known:
+            result.append(dict(idx, sector='Indices'))
+    return result
+
 def _begin_zone_job(univ_key, tf, target_universe, force=False):
+    target_universe = zone_universe(target_universe)
     key = (univ_key, tf)
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
@@ -3122,12 +3231,12 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             zones = scan_four_institutional_zones(candles, ltp, item["symbol"], tf)
             return [{
             "symbol": item["symbol"], "sector": item["sector"], "ltp": ltp,
-            "pattern": z["pattern"], "bias": z["bias"], "proximal": z["proximal"], "distal": z["distal"],
+            "pattern": z["pattern"], "continuationPattern": z.get("continuationPattern"), "bias": z["bias"], "proximal": z["proximal"], "distal": z["distal"],
             "entry": z["entry"], "stopLoss": z["stopLoss"], "risk": z["risk"], "riskPct": z["riskPct"],
             "target1R2": z["target1R2"], "target1R3": z["target1R3"],
             "strongZone": z.get("strongZone", False),
             "status": z["status"], "testCount": z.get("testCount", 0), "distancePct": z.get("distancePct"), "multiplier": z.get("multiplier", 1.0),
-            "tvUrl": z["tvUrl"], "brokerUrl": z["brokerUrl"], "timeframe": z["timeframe"],
+            "tvUrl": ({"NIFTY 50":"https://www.tradingview.com/chart/?symbol=NSE:NIFTY", "NIFTY BANK":"https://www.tradingview.com/chart/?symbol=NSE:BANKNIFTY", "SENSEX":"https://www.tradingview.com/chart/?symbol=BSE:SENSEX"}.get(item["symbol"], z["tvUrl"])), "brokerUrl": z["brokerUrl"], "timeframe": z["timeframe"],
             "baseCandles": z.get("baseCandles"),
             "zoneCandleDate": z.get("zoneCandleDate"), "zoneCandleOpen": z.get("zoneCandleOpen"),
             "zoneCandleHigh": z.get("zoneCandleHigh"), "zoneCandleLow": z.get("zoneCandleLow"),
@@ -3221,9 +3330,10 @@ if os.getenv('SFP_PRECOMPUTE', '0') == '1' and __name__ != '__main__':
 @app.route('/api/zone-screener', methods=['GET'])
 def zone_screener():
     tf = request.args.get('tf', 'day').lower()
-    if tf not in ('day','week','month','quarter','halfyear','year','5minute','15minute','30minute','60minute'):
+    if tf not in ('day','week','month','quarter','halfyear','year','5minute','15minute','125minute','30minute','60minute'):
         tf = 'day'
     univ_key, target_universe = get_active_universe_list()
+    target_universe = zone_universe(target_universe)
     key = (univ_key, tf)
     force_refresh = request.args.get('refresh') == '1'
     with ZONE_CACHE_LOCK:
@@ -3397,7 +3507,7 @@ def _zone_v19_audit(candles, tf, expected_proximal=None, expected_distal=None):
                 touched=later['low']<=proximal and later['high']>=distal
                 if touched and not was_touching: touched_count+=1
                 was_touching=touched
-            findings.append(dict(pattern='Rally-Base-Rally' if incoming['close']>incoming['open'] else 'Drop-Base-Rally',
+            findings.append(dict(pattern='-'.join(['Rally' if incoming['close']>incoming['open'] else 'Drop'] + ['Base']*n + ['Rally']),
                 proximal=round(proximal,2),distal=round(distal,2),baseCandles=n,
                 legIn=incoming,base=bases,legOut=outgoing,rejectionReasons=reasons,
                 testCount=touched_count,invalidatedAt=invalidated_at))
@@ -3481,10 +3591,7 @@ def zone_regression():
                 matches = [
                     z for z in zones
                     if z['bias'] == 'DEMAND'
-                    and z['pattern'] in (
-                        'Drop-Base-Rally',
-                        'Rally-Base-Rally'
-                    )
+                    and z.get('baseCandles') in (1, 2)
                 ]
                 nearest = matches[-12:]
             else:
@@ -3522,10 +3629,7 @@ def zone_regression():
                 ),
                 patternCounts={
                     p: sum(z['pattern'] == p for z in zones)
-                    for p in (
-                        'Drop-Base-Rally',
-                        'Rally-Base-Rally'
-                    )
+                    for p in sorted({z['pattern'] for z in zones})
                 },
                 matches=matches,
                 nearestDemandZones=nearest,
@@ -4380,7 +4484,7 @@ def zone_whatsapp():
     for z in rows:
         try:
             sym=str(z['symbol']); tf=z['tf']; bias=z['bias']; lo,hi=sorted([float(z['proximal']),float(z['distal'])])
-            assert re.fullmatch(r'[A-Z0-9&._ -]{1,40}',sym) and tf in ('day','week','month','quarter','halfyear') and bias in ('DEMAND','SUPPLY') and 0<lo<hi and math.isfinite(hi)
+            assert re.fullmatch(r'[A-Z0-9&._ -]{1,40}',sym) and tf in ('day','week','month','quarter','halfyear','15minute','125minute') and bias in ('DEMAND','SUPPLY') and 0<lo<hi and math.isfinite(hi)
         except (KeyError,TypeError,ValueError,AssertionError): db.session.rollback(); return jsonify(message='Invalid zone'),400
         existing=ZoneWhatsAppAlert.query.filter_by(user_id=u.id,phone=phone,symbol=sym,tf=tf,bias=bias,low=lo,high=hi,trigger=trigger,status='armed').first()
         if not existing: db.session.add(ZoneWhatsAppAlert(user_id=u.id,phone=phone,symbol=sym,tf=tf,bias=bias,low=lo,high=hi,trigger=trigger))

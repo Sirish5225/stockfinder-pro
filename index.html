@@ -990,7 +990,9 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 #app-sidebar .sfp-sidebar-scroll::-webkit-scrollbar-track{background:transparent;}
 #app-sidebar > .sfp-sidebar-clock{flex:0 0 auto!important;margin:0!important;padding:12px 0 0;border-top:1px solid var(--border);}
 </style>
-</head>
+<style id="sfp-refined-market-motion">
+#vfx-canvas,#vfx-stage .vfx-stage-grid{display:none!important}#vfx-stage{background:var(--panel,#111b25)!important;animation:none!important}#vfx-stage:before,#vfx-stage:after{display:none!important}#sfp-market-trend{animation:none!important;text-shadow:none!important;transition:color .35s ease}.sfp-align-content>div:first-child{flex:1;min-width:0}.sfp-sentiment{max-width:440px;margin-top:18px}.sfp-sentiment[hidden]{display:none!important}.sfp-meter{position:relative;height:8px;border-radius:5px;background:linear-gradient(90deg,#dc5268 0%,#b66b60 28%,#d1aa58 50%,#579e83 72%,#29c99a 100%);margin:10px 3px}.sfp-meter i{position:absolute;left:50%;top:-6px;height:20px;width:3px;background:#f4f7fa;border-radius:2px;box-shadow:0 0 0 2px #17222d;transition:left .8s cubic-bezier(.2,.8,.2,1);transform:translateX(-50%)}.sfp-meter-labels{display:flex;justify-content:space-between;color:var(--muted,#9cb0c6);font-size:10px}.sfp-meter-summary{margin-top:10px;color:var(--muted,#9cb0c6);font-size:12px}.sfp-leader,.kpi-card{transition:border-color .2s,background-color .2s}.sfp-leader:hover,.kpi-card:hover{border-color:#a78042}.sfp-command .vfx-status-dot{animation:none!important}@media(prefers-reduced-motion:reduce){.sfp-meter i,#sfp-market-trend,.sfp-leader,.kpi-card{transition:none!important}}
+</style></head>
 <body>
 
   <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
@@ -999,8 +1001,8 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
     <a class="brand sfp-sidebar-brand" href="/" aria-label="StockFinder Pro landing page"><span class="sfp-brand-mark" aria-hidden="true">⌕</span><span class="sfp-brand-name">StockFinder<em>Pro</em><small>TRADING SCREENER &amp; ZONE ANALYSIS</small></span><span class="dot" id="api-status" title="API connection status"></span></a>
     <div class="sfp-sidebar-scroll"><div class="sidebar-nav"><div class="sfp-section-label">MARKET WORKSPACE</div>
 
-      <button class="nav-btn" onclick="sfpNavigate('overview')" data-sfp-side="overview"><span style="font-size:1.1rem;">◈</span> Market Overview</button>
-      <button class="nav-btn active" id="btn-scr" onclick="sfpNavigate('stocks')" data-sfp-side="stocks"><span style="font-size:1.1rem;">📊</span> Live Screener</button>
+      <button class="nav-btn active" aria-current="page" onclick="sfpNavigate('overview')" data-sfp-side="overview"><span style="font-size:1.1rem;">◈</span> Market Overview</button>
+      <button class="nav-btn" id="btn-scr" onclick="sfpNavigate('stocks')" data-sfp-side="stocks"><span style="font-size:1.1rem;">📊</span> Live Screener</button>
       <button class="nav-btn" onclick="sfpNavigate('movers')" data-sfp-side="movers"><span style="font-size:1.1rem;">↗</span> Market Movers</button>
       <button class="nav-btn" data-sfp-side="pullback" onclick="sfpNavigate('pullback')"><span style="font-size:1.1rem;">⌁</span> Pullback Scanner</button>
       <button class="nav-btn" id="btn-sec" onclick="sfpNavigate('sec')" data-sfp-side="sec"><span style="font-size:1.1rem;">🥧</span> Sector Heatmap</button>
@@ -1045,18 +1047,18 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
     <main>
       <!-- ================= SCREENER VIEW ================= -->
       <div id="view-scr">
-        <div class="sfp-workspace" id="sfp-pane-overview" hidden>
+        <div class="sfp-workspace" id="sfp-pane-overview">
           <div class="sfp-page-head"><div><span class="sfp-page-kicker">MARKET / OVERVIEW</span><h2>Market Overview</h2><p>Market direction, sector participation and activity summary</p></div></div>
         <section class="sfp-intelligence sfp-vfx-terminal panel sfp-command" id="sfp-vfx-terminal" aria-label="Market Alignment Intelligence">
-          <header class="vfx-head"><div><span class="vfx-kicker"><i class="vfx-status-dot" id="vfx-dot"></i> MARKET INTELLIGENCE / LIVE ALIGNMENT</span><h3>Market Command <em>DATA DRIVEN</em></h3><p>Index direction → strongest sector → strongest qualifying stock. No sector heatmap duplication.</p></div><div class="vfx-head-right"><span id="sfp-intel-updated">Awaiting data</span></div></header>
+          <header class="vfx-head"><div><span class="vfx-kicker"><i class="vfx-status-dot" id="vfx-dot"></i> MARKET OVERVIEW</span><h3>Market Pulse</h3><p>Market direction, stock participation and leading sectors.</p></div><div class="vfx-head-right"><span id="sfp-intel-updated">Awaiting data</span></div></header>
           <div class="sfp-index-trio" id="sfp-index-trio" aria-label="Index trends"><div class="sfp-index-cell">NIFTY 50<strong>Awaiting feed</strong></div><div class="sfp-index-cell">BANK NIFTY<strong>Awaiting feed</strong></div><div class="sfp-index-cell">SENSEX<strong>Awaiting feed</strong></div></div>
           <div class="vfx-stage sfp-align-stage" id="vfx-stage" data-direction="unknown">
             <canvas id="vfx-canvas" aria-hidden="true"></canvas><div class="vfx-stage-grid" aria-hidden="true"></div>
-            <div class="sfp-align-content"><div><span class="vfx-overline">MARKET ALIGNMENT · INDEX / BREADTH / LEADERSHIP</span><div class="vfx-direction" id="sfp-market-trend">Awaiting market data</div><div class="vfx-stage-sub" id="sfp-market-detail">Market state needs valid index and stock quotes</div></div><div class="sfp-align-steps" aria-label="Alignment layers"><div><small>01 · INDICES</small><strong id="sfp-align-indices">—</strong></div><div><small>02 · PARTICIPATION</small><strong id="sfp-align-breadth">—</strong></div><div><small>03 · LEADERSHIP</small><strong id="sfp-align-leadership">—</strong></div></div></div>
+            <div class="sfp-align-content"><div><span class="vfx-overline">TODAY’S MARKET DIRECTION</span><div class="vfx-direction" id="sfp-market-trend">Awaiting market data</div><div class="vfx-stage-sub" id="sfp-market-detail">Market state needs valid index and stock quotes</div><div class="sfp-sentiment" id="sfp-sentiment" hidden><div class="sfp-meter" role="img" id="sfp-meter"><i id="sfp-meter-pointer"></i></div><div class="sfp-meter-labels"><span>Bearish</span><span>Neutral</span><span>Bullish</span></div><div id="sfp-breadth-summary" class="sfp-meter-summary"></div></div></div><div class="sfp-align-steps" aria-label="Alignment layers"><div><small>01 · INDICES</small><strong id="sfp-align-indices">—</strong></div><div><small>02 · MARKET BREADTH</small><strong id="sfp-align-breadth">—</strong></div><div><small>03 · LEADING SECTOR</small><strong id="sfp-align-leadership">—</strong></div></div></div>
             <div class="vfx-corner-label" id="vfx-market-state">FEED PENDING</div><div class="vfx-stage-foot"><span id="vfx-source">AWAITING VERIFIED DATA</span><span id="vfx-nifty-change">—</span></div>
           </div>
-          <div class="sfp-leader-grid"><article class="sfp-leader sfp-leader-up"><div class="sfp-leader-title">↗ UPSIDE LEADERSHIP <span id="sfp-up-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-up-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-up-stock">—</div><div class="sfp-leader-meta" id="sfp-up-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-up-evidence"></div></article><article class="sfp-leader sfp-leader-down"><div class="sfp-leader-title">↘ DOWNSIDE LEADERSHIP <span id="sfp-down-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-down-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-down-stock">—</div><div class="sfp-leader-meta" id="sfp-down-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-down-evidence"></div></article></div>
-          <div class="sfp-command-foot"><span id="sfp-feed-status">Live quotes required. Missing technical feeds are marked unavailable.</span><span>ADX · VWAP · ORDER FLOW: displayed only when real readings are supplied</span></div>
+          <div class="sfp-leader-grid"><article class="sfp-leader sfp-leader-up"><div class="sfp-leader-title">↗ STRONGEST SECTOR <span id="sfp-up-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-up-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-up-stock">—</div><div class="sfp-leader-meta" id="sfp-up-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-up-evidence"></div></article><article class="sfp-leader sfp-leader-down"><div class="sfp-leader-title">↘ WEAKEST SECTOR <span id="sfp-down-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-down-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-down-stock">—</div><div class="sfp-leader-meta" id="sfp-down-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-down-evidence"></div></article></div>
+          <div class="sfp-command-foot"><span id="sfp-feed-status">Live quotes required. Missing technical feeds are marked unavailable.</span><span>Only available technical readings are shown.</span></div>
           <div class="sfp-hidden-compat" aria-hidden="true"><span id="sfp-stock-trend"></span><span id="sfp-stock-detail"></span><span id="vfx-breadth"></span><span id="vfx-breadth-label"></span><span id="vfx-pressure"></span><span id="vfx-pressure-detail"></span><span id="vfx-alignment"></span><span id="vfx-alignment-detail"></span><span id="sfp-market-trend-compat"></span><span id="vfx-advance-bar"></span><span id="vfx-flat-bar"></span><span id="vfx-decline-bar"></span></div>
         </section>
         <div class="kpi-grid">
@@ -1078,7 +1080,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
         <div class="sfpm-dual-note">Top 20 in each direction · Live screener feed · Volume activity only when supplied · No trade signals</div>
 
         </div>
-        <div class="sfp-workspace" id="sfp-pane-stocks">
+        <div class="sfp-workspace" id="sfp-pane-stocks" hidden>
           <div class="sfp-page-head"><div><span class="sfp-page-kicker">SCREENER / LIVE STOCKS</span><h2>Live Stock Screener</h2><p>Filters and market observations in one focused workspace</p></div><span class="sfp-live-pill"><i></i> Data as available</span></div>
         <div class="toolbar">
           <div class="filter-wrapper" id="screener-filters">
@@ -1140,7 +1142,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       <!-- ================= WATCHLIST VIEW ================= -->
       <div id="view-watchlist" style="display: none;">
         <div class="panel">
-          <h3 style="font-size: 1.15rem; font-weight: 700; color: var(--strong-text); margin-bottom: 0.5rem;">⭐ My Custom Watchlist</h3>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px"><h3 style="font-size:1.15rem;color:var(--strong-text)">⭐ My Custom Watchlist</h3><button id="watchlist-clear" class="filter-btn" style="color:var(--red)" onclick="clearWatchlist()" disabled>Clear All</button></div><p id="watchlist-message" role="status" style="font-size:.8rem;color:var(--muted)"></p>
           <p style="font-size: 0.75rem; color: var(--muted); margin-bottom: 1.5rem;">Quick tracking of your bookmarked stocks across market sessions.</p>
           <div class="table-container" style="max-height: calc(100vh - 280px); min-height: 400px;">
             <table>
@@ -1217,30 +1219,45 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
                 <option value="SUPPLY">Supply Only</option>
               </select>
               <select id="zones-pattern-filter" aria-label="Zone pattern" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
-                <option value="all">All Patterns</option>
-                <option value="Rally-Base-Rally">Rally Base Rally (RBR)</option>
-                <option value="Drop-Base-Rally">Drop Base Rally (DBR)</option>
-                <option value="Rally-Base-Drop">Rally Base Drop (RBD)</option>
-                <option value="Drop-Base-Drop">Drop Base Drop (DBD)</option>
-                <option value="Drop-Rally">Drop Rally (DR)</option>
-                <option value="Rally-Drop">Rally Drop (RD)</option>
-              </select>
+<option value="all">All Patterns</option>
+<option value="Drop-Base-Rally">Drop Base Rally (DBR)</option>
+<option value="Drop-Base-Rally-Rally">Drop Base Rally Rally (DBRR)</option>
+<option value="Drop-Base-Base-Rally">Drop Base Base Rally (DBBR)</option>
+<option value="Drop-Base-Base-Rally-Rally">Drop Base Base Rally Rally (DBBRR)</option>
+<option value="Rally-Base-Rally">Rally Base Rally (RBR)</option>
+<option value="Rally-Base-Rally-Rally">Rally Base Rally Rally (RBRR)</option>
+<option value="Rally-Base-Base-Rally">Rally Base Base Rally (RBBR)</option>
+<option value="Rally-Base-Base-Rally-Rally">Rally Base Base Rally Rally (RBBRR)</option>
+<option value="Drop-Base-Drop">Drop Base Drop (DBD)</option>
+<option value="Drop-Base-Drop-Drop">Drop Base Drop Drop (DBDD)</option>
+<option value="Drop-Base-Base-Drop">Drop Base Base Drop (DBBD)</option>
+<option value="Drop-Base-Base-Drop-Drop">Drop Base Base Drop Drop (DBBDD)</option>
+<option value="Rally-Base-Drop">Rally Base Drop (RBD)</option>
+<option value="Rally-Base-Drop-Drop">Rally Base Drop Drop (RBDD)</option>
+<option value="Rally-Base-Base-Drop">Rally Base Base Drop (RBBD)</option>
+<option value="Rally-Base-Base-Drop-Drop">Rally Base Base Drop Drop (RBBDD)</option>
+<option value="Strong Drop Origin">Strong Drop Origin</option>
+<option value="Drop-Rally">Drop Rally (DR)</option>
+<option value="Rally-Drop">Rally Drop (RD)</option>
+</select>
               <select id="zones-status-filter" aria-label="Fresh or Tested zones" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
                 <option value="all">All Statuses</option>
                 <option value="fresh">Fresh Zones</option>
                 <option value="tested">Tested Zones</option>
               </select>
               <select id="zones-cmp-distance" aria-label="Maximum distance from current market price" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
-                <option value="nearest">Nearest Zone / First from CMP</option>
+                <option value="nearest" selected>Nearest Zones (within 2%)</option>
                 <option value="1">Within 1% of CMP</option>
                 <option value="2">Within 2% of CMP</option>
                 <option value="5">Within 5% of CMP</option>
                 <option value="10">Within 10% of CMP</option>
                 <option value="20">Within 20% of CMP</option>
-                <option value="all" selected>All Zones</option>
+                <option value="all">All Zones</option>
               </select>
               <input type="text" id="zones-search" class="search-box mono" placeholder="🔍 SEARCH SYMBOL..." oninput="renderZonesTable()" style="width: 160px; padding: 0.4rem 0.8rem; font-size: 0.75rem;" />
               <div class="filter-wrapper" id="tf-buttons-wrapper">
+                <button class="filter-btn" id="tf-btn-15minute" onclick="fetchZones('15minute', this)">15 Min</button>
+                <button class="filter-btn" id="tf-btn-125minute" onclick="fetchZones('125minute', this)">125 Min</button>
                 <button class="filter-btn active" id="tf-btn-day" onclick="fetchZones('day', this)">Daily</button>
                 <button class="filter-btn" id="tf-btn-week" onclick="fetchZones('week', this)">Weekly</button>
                 <button class="filter-btn" id="tf-btn-month" onclick="fetchZones('month', this)">Monthly</button>
@@ -1351,6 +1368,8 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
     let currentTab = 'scr', currentFilter = 'VOL_SHOCKER', currentUniverse = 'FO', currentZoneTF = 'day';
     let marketStocks = [], sectorsData = [], rawZonesData = [];
     let watchlistSymbols = new Set();
+    let watchlistReady = false, watchlistBusy = false;
+    const indexPrices = new Map();
     let selectedHeatmapSector = null;
     let autoRefreshInterval = null, tickerInterval = null, fetchRequestId = 0;
     let sortColumn = 'pricePct', sortDirection = 'desc';
@@ -1377,24 +1396,46 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
     document.addEventListener("DOMContentLoaded", () => {
       applySfpTheme(localStorage.getItem('theme') || 'dark');
       try { toggleCompactMode(localStorage.getItem('sfp_compact_view') === '1'); } catch(e) { toggleCompactMode(false); }
+      sfpNavigate('overview');
       loadWatchlistFromStorage();
       fetchTickerBar(); fetchData(); startIntervals(); fetchSmartORBSignals();
     });
 
-    function loadWatchlistFromStorage() {
-      try {
-        const saved = localStorage.getItem('stock_finder_watchlist');
-        watchlistSymbols = saved ? new Set(JSON.parse(saved)) : new Set();
-      } catch (e) { watchlistSymbols = new Set(); }
-    }
-
-    function toggleWatchlist(symbol) {
-      symbol = symbol.toUpperCase();
-      if (watchlistSymbols.has(symbol)) watchlistSymbols.delete(symbol);
-      else watchlistSymbols.add(symbol);
-      try { localStorage.setItem('stock_finder_watchlist', JSON.stringify(Array.from(watchlistSymbols))); } catch (e) {}
+    function refreshWatchlistUI() {
       renderTable();
       if (currentTab === 'watchlist') renderWatchlistTable();
+    }
+    async function loadWatchlistFromStorage() {
+      if (watchlistBusy) return;
+      try {
+        const res = await fetch('/api/watchlist', {cache:'no-store'});
+        const data = await res.json();
+        if (!res.ok || data.status !== 'success') throw Error(data.message || 'Unable to load watchlist');
+        watchlistSymbols = new Set(data.data);
+        watchlistReady = true;
+        document.getElementById('watchlist-message').textContent = '';
+        refreshWatchlistUI();
+      } catch(e) { document.getElementById('watchlist-message').textContent = 'Unable to load saved watchlist. Reopen to retry.'; }
+    }
+    async function updateWatchlist(path, payload) {
+      if (watchlistBusy || !watchlistReady) return;
+      watchlistBusy = true;
+      try {
+        const res = await fetch('/api/watchlist/'+path, {method:'POST',headers:{'Content-Type':'application/json','X-SFP-Watchlist':'1'},body:JSON.stringify(payload)});
+        const data = await res.json();
+        if (!res.ok || data.status !== 'success') throw Error(data.message || 'Update failed');
+        watchlistSymbols = new Set(data.data);
+        document.getElementById('watchlist-message').textContent = '';
+      } catch(e) { alert('Watchlist update failed. Reopen to verify saved stocks.'); }
+      finally { watchlistBusy = false; refreshWatchlistUI(); }
+    }
+    function toggleWatchlist(symbol) {
+      symbol = symbol.toUpperCase();
+      if (!watchlistReady) { loadWatchlistFromStorage(); return; }
+      updateWatchlist('toggle',{symbol,saved:!watchlistSymbols.has(symbol)});
+    }
+    function clearWatchlist() {
+      if (watchlistReady && watchlistSymbols.size && !watchlistBusy && confirm('Remove all stocks from your watchlist?')) updateWatchlist('clear',{});
     }
 
     async function fetchSmartORBSignals(forceRefresh = false) {
@@ -1531,7 +1572,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       });
       if (tab === 'sec') { sfShowTabTransition('sec'); setTimeout(() => { sfpUpdateIntelligence();
         if (currentTab === 'sec') renderSectors(); }, 650); }
-      if (tab === 'watchlist') { sfShowTabTransition('watchlist'); setTimeout(() => { if (currentTab === 'watchlist') renderWatchlistTable(); }, 650); }
+      if (tab === 'watchlist') { loadWatchlistFromStorage(); sfShowTabTransition('watchlist'); setTimeout(() => { if (currentTab === 'watchlist') renderWatchlistTable(); }, 650); }
       if (tab === 'zones') fetchZones(currentZoneTF, document.getElementById(`tf-btn-${currentZoneTF}`));
     }
 
@@ -1559,6 +1600,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
         const res = await fetch(`/api/ticker-bar?universe=${encodeURIComponent(currentUniverse)}&_t=${Date.now()}`, { cache: 'no-store' });
         const json = await res.json();
         if(json.status === 'success' && json.data.length > 0) {
+          for (const item of json.data) { if (['NIFTY 50','NIFTY BANK','SENSEX'].includes(item.symbol)) indexPrices.set(item.symbol, Number(String(item.price).replace(/,/g,''))); }
           const track = document.getElementById('tickerTrack');
           const html = json.data.map(item => `
             <div class="ticker-item">
@@ -1753,12 +1795,16 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 
     function renderWatchlistTable() {
       const tbody = document.getElementById('watchlist-tbody');
-      const watchStocks = marketStocks.filter(s => watchlistSymbols.has(s.symbol.toUpperCase()));
+      const clear = document.getElementById('watchlist-clear');
+      clear.disabled = !watchlistReady || !watchlistSymbols.size || watchlistBusy;
+      if (!watchlistReady) { tbody.innerHTML = '<tr><td colspan="8">Loading saved watchlist…</td></tr>'; return; }
+      const quotes = new Map(marketStocks.map(s => [s.symbol.toUpperCase(),s]));
+      const watchStocks = Array.from(watchlistSymbols, symbol => quotes.get(symbol) || {symbol, unavailable:true});
       if (!watchStocks.length) {
         tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">No stocks in watchlist yet. Click the star icon (☆) on any stock in the screener to bookmark it.</td></tr>`;
         return;
       }
-      tbody.innerHTML = watchStocks.map(s => `
+      tbody.innerHTML = watchStocks.map(s => s.unavailable ? `<tr><td><button class="watchlist-btn starred" onclick="toggleWatchlist('${s.symbol}')">★</button></td><td>${s.symbol}</td><td colspan="6">Quote unavailable in selected universe</td></tr>` : `
         <tr>
           <td style="text-align: center;"><button class="watchlist-btn starred" onclick="toggleWatchlist('${s.symbol}')">★</button></td>
           <td><a href="https://in.tradingview.com/chart/?symbol=NSE%3A${s.symbol}" target="_blank" class="stock-link">${s.symbol}</a>${sfpNewsBadge(s.symbol)}<div style="font-size:0.65rem; color:var(--muted);">${s.sector || ''}</div></td>
@@ -1870,8 +1916,8 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
     const zoneResponseCache = new Map();
     const ZONE_RESPONSE_TTL_MS = 10 * 60 * 1000;
     // Coincidence lookups are sequential to avoid saturating Upstox.
-    const CONFLUENCE_TFS = ['day', 'week', 'month', 'quarter', 'halfyear'];
-    const CONFLUENCE_NAMES = {day:'Daily', week:'Weekly', month:'Monthly', quarter:'Quarterly', halfyear:'Half-Yearly'};
+    const CONFLUENCE_TFS = ['15minute','125minute','day', 'week', 'month', 'quarter', 'halfyear'];
+    const CONFLUENCE_NAMES = {'15minute':'15 Min','125minute':'125 Min',day:'Daily', week:'Weekly', month:'Monthly', quarter:'Quarterly', halfyear:'Half-Yearly'};
     const confluenceCompleted = new Set();
     const confluenceUnavailable = new Set();
     const confluencePending = new Set();
@@ -1890,7 +1936,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       const names=[];
       let pending=false;
       for (const tf of CONFLUENCE_TFS) {
-        if (tf === currentZoneTF) continue;
+        if (tf === currentZoneTF || CONFLUENCE_TFS.indexOf(tf) < CONFLUENCE_TFS.indexOf(currentZoneTF)) continue;
         const key=`${currentUniverse}:${tf}`;
         const cached=zoneResponseCache.get(key);
         if (!cached || Date.now()-cached.savedAt>=ZONE_RESPONSE_TTL_MS) {if (!confluenceUnavailable.has(key)) pending=true;continue;}
@@ -2068,6 +2114,8 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 
     function renderZonesTable() {
       const searchVal = document.getElementById('zones-search').value.toLowerCase().trim();
+      const livePrices = new Map([...indexPrices, ...marketStocks.map(s => [s.symbol, Number(s.ltp)])]);
+      const priceFor = z => livePrices.get(z.symbol) > 0 ? livePrices.get(z.symbol) : Number(z.ltp);
       let filteredZones = [...rawZonesData];
 
       if (searchVal) {
@@ -2078,7 +2126,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       if (biasFilter !== 'ALL') filteredZones = filteredZones.filter(z => z.bias === biasFilter);
 
       const patternFilter = document.getElementById('zones-pattern-filter').value;
-      if (patternFilter !== 'all') filteredZones = filteredZones.filter(z => z.pattern === patternFilter);
+      if (patternFilter !== 'all') filteredZones = filteredZones.filter(z => z.pattern === patternFilter || z.continuationPattern === patternFilter);
 
       const statusFilter = document.getElementById('zones-status-filter').value;
       if (statusFilter !== 'all') {
@@ -2095,7 +2143,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       // CMP-based price-side proximity. The zone boundary nearest the CMP is used.
       const distanceSetting = document.getElementById('zones-cmp-distance').value;
       function cmpDistance(z) {
-        const cmp = Number(z.ltp), proximal = Number(z.proximal), distal = Number(z.distal);
+        const cmp = priceFor(z), proximal = Number(z.proximal), distal = Number(z.distal);
         if (!(cmp > 0) || !(proximal > 0) || !(distal > 0)) return Infinity;
         if (cmp >= Math.min(proximal, distal) && cmp <= Math.max(proximal, distal)) return 0;
         if (z.bias === 'DEMAND') return proximal <= cmp ? (cmp - proximal) / cmp * 100 : Infinity;
@@ -2106,6 +2154,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       if (distanceSetting !== 'all') filteredZones = filteredZones.filter(z => Number.isFinite(cmpDistance(z)));
       filteredZones.sort((a, b) => cmpDistance(a) - cmpDistance(b) || a.symbol.localeCompare(b.symbol));
       if (distanceSetting === 'nearest') {
+        filteredZones = filteredZones.filter(z => cmpDistance(z) <= 2);
         // Only the closest demand and closest supply for each stock.
         const seen = new Set();
         filteredZones = filteredZones.filter(z => {
@@ -2130,7 +2179,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
           <td><a href="https://in.tradingview.com/chart/?symbol=NSE%3A${z.symbol}" target="_blank" class="stock-link">${z.symbol}</a>${sfpNewsBadge(z.symbol)}<div style="font-size:0.65rem; color:var(--muted);">${z.sector || ''}</div></td>
           <td><span class="${z.bias === 'DEMAND' ? 'badge-demand' : 'badge-supply'} badge">${z.bias}</span></td>
           <td style="font-weight:700;">${z.pattern}</td>
-          <td>₹${Number(z.ltp || 0).toFixed(2)}</td>
+          <td>₹${priceFor(z).toFixed(2)}<div style="font-size:.65rem">${Number.isFinite(cmpDistance(z)) ? cmpDistance(z).toFixed(2)+'% away' : 'Outside valid side'}</div></td>
           <td style="font-weight:700; color:${z.bias === 'DEMAND' ? 'var(--green)' : 'var(--red)'};">₹${Number(z.proximal || 0).toFixed(2)}</td>
           <td style="color:var(--strong-text);">₹${Number(z.distal || 0).toFixed(2)}</td>
           <td><span class="badge ${z.status.includes('In Zone') ? 'badge-gold' : 'badge-muted'}">${z.status}</span></td>
@@ -2334,10 +2383,12 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       const up=valid.filter(x=>Number(x.pricePct)>0).length,down=valid.filter(x=>Number(x.pricePct)<0).length;
       const breadthDir=valid.length>=10?(up/valid.length>.58?1:down/valid.length>.58?-1:0):0;
       const marketDir=idxDir&&breadthDir&&idxDir===breadthDir?idxDir:0;
-      const direction=marketDir===1?'Broad Upward Alignment':marketDir===-1?'Broad Downward Alignment':validIdx.length<2||valid.length<10?'Insufficient Market Data':'Mixed Market Alignment';
-      put('sfp-market-trend',direction);put('sfp-market-detail',validIdx.length+' of 3 indices available · '+valid.length+' stocks observed · '+up+' rising / '+down+' falling');
+      const direction=marketDir===1?'Bullish Market':marketDir===-1?'Bearish Market':validIdx.length<2||valid.length<10?'Insufficient Market Data':'Mixed Market';
+      put('sfp-market-trend',direction);put('sfp-market-detail',validIdx.length+' of 3 indices available · '+valid.length+' stocks scanned · '+up+' rising / '+down+' falling');
+      const meter=document.getElementById('sfp-sentiment');
+      if(meter){meter.hidden=valid.length<10;if(!meter.hidden){const pct=50+50*(up-down)/valid.length;document.getElementById('sfp-meter-pointer').style.left=Math.max(1,Math.min(99,pct))+'%';document.getElementById('sfp-meter').setAttribute('aria-label','Stock breadth: '+up+' rising, '+down+' falling');put('sfp-breadth-summary',Math.round(up/valid.length*100)+'% rising · '+Math.round(down/valid.length*100)+'% falling');}}
       put('sfp-align-indices',idxDir===1?'Upward':idxDir===-1?'Downward':validIdx.length<2?'Unavailable':'Mixed');
-      put('sfp-align-breadth',breadthDir===1?'Broadly Rising':breadthDir===-1?'Broadly Falling':valid.length<10?'Unavailable':'Mixed');
+      put('sfp-align-breadth',breadthDir===1?'Mostly Rising':breadthDir===-1?'Mostly Falling':valid.length<10?'Unavailable':'Mixed');
       put('vfx-market-state',marketDir===1?'UPSIDE ALIGNMENT':marketDir===-1?'DOWNSIDE ALIGNMENT':'MIXED / PENDING');
       put('vfx-nifty-change',found[0]?('NIFTY '+fmt(Number(found[0].percent))):'NIFTY unavailable');
       put('vfx-source',validIdx.length>=2?'VERIFIED INDEX SESSION QUOTES':'INDEX FEED INCOMPLETE');
@@ -2360,13 +2411,13 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
         const top=leader.arr.filter(x=>dir*Number(x.pricePct)>0).sort((a,b)=>dir*(Number(b.pricePct)-Number(a.pricePct)))[0];
         put(prefix+'sector',leader.name);put(prefix+'stock',top.symbol+' · '+fmt(Number(top.pricePct)));
         put(prefix+'meta','Sector average '+fmt(leader.avg)+' · '+Math.round((dir===1?leader.up:leader.down)*100)+'% participating');
-        put(prefix+'confirm',marketDir===dir?'Market aligned':marketDir===-dir?'Against market':'Sector-led');
-        const target=document.getElementById(prefix+'evidence');target.replaceChildren();for(const [label,value] of evidence(top,dir)){const chip=document.createElement('span');chip.className='sfp-evidence-chip';const bold=document.createElement('b');bold.textContent=label;chip.append(bold,document.createTextNode(' '+value));target.append(chip);}
+        put(prefix+'confirm',marketDir===dir?'Following market trend':marketDir===-dir?'Moving against market':'Sector-led');
+        const target=document.getElementById(prefix+'evidence');target.replaceChildren();for(const [label,value] of evidence(top,dir)){if(value==='Unavailable')continue;const chip=document.createElement('span');chip.className='sfp-evidence-chip';const bold=document.createElement('b');bold.textContent=label;chip.append(bold,document.createTextNode(' '+value));target.append(chip);}
       };
       show(1,leadUp);show(-1,leadDown);
       put('sfp-align-leadership',marketDir===1?(leadUp?leadUp.name:'Unavailable'):marketDir===-1?(leadDown?leadDown.name:'Unavailable'):'Mixed / Sector-led');
-      put('sfp-feed-status',validIdx.length<2||!valid.length?'Market data incomplete. No simulated confirmations.':'Sector leaders use real price changes and breadth. Technical readings show Unavailable unless verified.');
-      if(validIdx.length||valid.length)put('sfp-intel-updated','Observed '+new Date().toLocaleTimeString('en-IN',{hour12:false}));
+      put('sfp-feed-status',validIdx.length<2||!valid.length?'Market data incomplete. No simulated confirmations.':'Sector leaders are based on price changes and stock participation.');
+      if(validIdx.length||valid.length)put('sfp-intel-updated','Updated '+new Date().toLocaleTimeString('en-IN',{hour12:false}));
     }
     function sfpVfxDraw(t){
       const canvas=document.getElementById('vfx-canvas'), stage=document.getElementById('vfx-stage');
@@ -2409,7 +2460,7 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
       sfpVfx.raf=requestAnimationFrame(sfpVfxDraw);
     }
     window.addEventListener('DOMContentLoaded',()=>{
-      if(!sfpVfx.raf)sfpVfx.raf=requestAnimationFrame(sfpVfxDraw);
+      // Continuous decorative canvas animation disabled.
     });
 
     // Market pulse is independent of the sector ticker and scans.

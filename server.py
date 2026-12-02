@@ -3701,7 +3701,7 @@ def _pb_candles(key, unit, days=1, diagnostic=False):
         candles = response.json().get('data',{}).get('candles',[])
         if not candles:
             today=datetime.now(PULLBACK_IST).date()
-            history_url=('https://api.upstox.com/v3/historical-candle/'+urllib.parse.quote(key,safe='')+'/minutes/'+str(unit)+'/'+str(today)+'/'+str(today-timedelta(days=7)))
+            history_url=('https://api.upstox.com/v3/historical-candle/'+urllib.parse.quote(key,safe='')+'/minutes/'+str(unit)+'/'+str(today)+'/'+str(today))
             with HISTORY_API_SLOTS:
                 response=HTTP_SESSION.get(history_url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(5,13))
             if response.status_code!=200:
@@ -4655,6 +4655,175 @@ if os.getenv('WA_WORKER')=='1' or tg_ready():
 app.logger.warning('Telegram alert worker: %s (market hours only for automatic alerts)', 'enabled' if tg_ready() else 'disabled: check TG_BOT_TOKEN and TG_WORKER')
 if tg_ready():
     threading.Thread(target=telegram_poll,daemon=True,name='telegram-link').start()
+
+
+# Shared mini-chart snapshots; no synthetic candles or browser-side broker tokens.
+MINI_CACHE = {}
+MINI_HISTORY = {}
+MINI_HISTORY_BUSY = set()
+MINI_HISTORY_RETRY = {}
+MINI_HISTORY_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+MINI_LOCK = threading.Lock()
+MINI_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+
+# Optional official Upstox SDK stream, shared by all chart viewers in this process.
+MINI_STREAM = None
+MINI_STREAM_LOCK = threading.RLock()
+MINI_STREAM_KEYS = set()
+MINI_STREAM_BARS = {}
+MINI_STREAM_CONNECTED = False
+
+def _mini_stream_message(message):
+    if isinstance(message, str): message = json.loads(message)
+    with MINI_STREAM_LOCK:
+        for key, feed in message.get('feeds', {}).items():
+            market = feed.get('fullFeed', {}).get('marketFF', {})
+            for bar in market.get('marketOHLC', {}).get('ohlc', []):
+                if bar.get('interval') != 'I1': continue
+                try:
+                    stamp = int(bar['ts']) / 1000
+                    dt = datetime.fromtimestamp(stamp, pytz.timezone('Asia/Kolkata'))
+                    row = [dt.isoformat(), *[float(bar[k]) for k in ('open','high','low','close')], float(bar.get('vol',0))]
+                    bucket = MINI_STREAM_BARS.setdefault(key,{})
+                    bucket[stamp] = row
+                    for old in sorted(bucket)[:-390]: del bucket[old]
+                except (ValueError, TypeError, KeyError): continue
+
+def _mini_stream_open(*args):
+    global MINI_STREAM_CONNECTED
+    with MINI_STREAM_LOCK:
+        MINI_STREAM_CONNECTED = True
+        if MINI_STREAM_KEYS: MINI_STREAM.subscribe(list(MINI_STREAM_KEYS), 'full')
+
+def _mini_stream_close(*args):
+    global MINI_STREAM_CONNECTED
+    MINI_STREAM_CONNECTED = False
+
+def _mini_stream_ensure(keys):
+    global MINI_STREAM
+    if os.getenv('SFP_MINI_STREAM','0') != '1': return
+    with MINI_STREAM_LOCK:
+        new = set(keys)-MINI_STREAM_KEYS
+        new = set(sorted(new)[:max(0,400-len(MINI_STREAM_KEYS))])
+        MINI_STREAM_KEYS.update(new)
+        if MINI_STREAM is None:
+            try:
+                import upstox_client
+                cfg = upstox_client.Configuration(); cfg.access_token = UPSTOX_ACCESS_TOKEN
+                MINI_STREAM = upstox_client.MarketDataStreamerV3(upstox_client.ApiClient(cfg))
+                MINI_STREAM.on('open',_mini_stream_open)
+                MINI_STREAM.on('message',_mini_stream_message)
+                MINI_STREAM.on('close',_mini_stream_close)
+                MINI_STREAM.on('error',_mini_stream_close)
+                MINI_STREAM.auto_reconnect(True, 5, 10)
+                threading.Thread(target=MINI_STREAM.connect,daemon=True).start()
+            except Exception:
+                MINI_STREAM = None
+        elif new and MINI_STREAM_CONNECTED:
+            try: MINI_STREAM.subscribe(list(new),'full')
+            except Exception: MINI_STREAM_KEYS.difference_update(new)
+
+def _mini_aggregate(rows, unit):
+    if unit == 1: return rows
+    buckets = {}
+    ist = pytz.timezone('Asia/Kolkata')
+    for r in rows:
+        try:
+            dt = datetime.fromisoformat(str(r[0]))
+            dt = ist.localize(dt) if dt.tzinfo is None else dt.astimezone(ist)
+            minute = dt.hour * 60 + dt.minute - 555
+            if not 0 <= minute < 375: continue
+            start = dt.replace(hour=9, minute=15, second=0, microsecond=0) + timedelta(minutes=(minute // unit)*unit)
+            o,h,l,c,v = map(float,r[1:6])
+            if not all(math.isfinite(x) for x in (o,h,l,c,v)): continue
+            if start not in buckets: buckets[start] = [start.isoformat(),o,h,l,c,v]
+            else:
+                bar=buckets[start]; bar[2]=max(bar[2],h); bar[3]=min(bar[3],l); bar[4]=c; bar[5]+=v
+        except (ValueError,TypeError,IndexError): continue
+    return [buckets[k] for k in sorted(buckets)]
+
+def _mini_merge(key, unit, rows):
+    with MINI_STREAM_LOCK:
+        bars = list(MINI_STREAM_BARS.get(key,{}).values())
+        connected = MINI_STREAM_CONNECTED
+    merged = {str(r[0])[:16]:r for r in rows}
+    for r in bars: merged[str(r[0])[:16]]=r
+    ordered = [merged[k] for k in sorted(merged)]
+    if ordered:
+        cutoff = (datetime.now(PULLBACK_IST).date()-timedelta(days=25)).isoformat()
+        ordered = [r for r in ordered if str(r[0])[:10] >= cutoff]
+    return _mini_aggregate(ordered,unit), bool(bars and connected)
+
+def _mini_load(key, unit):
+    today = datetime.now(PULLBACK_IST).date()
+    with MINI_LOCK:
+        old = MINI_CACHE.get((key,unit), (0,[],False,''))[1]
+        hist_day, history = MINI_HISTORY.get(key,(None,[]))
+    errors = []
+    try:
+        live = _pb_candles(key,1,diagnostic=True)
+        if not live: errors.append('No intraday candles; retrying')
+    except Exception as exc:
+        live=[]; errors.append('Intraday unavailable; retrying'); app.logger.warning('Mini intraday %s: %s',key,str(exc)[:200])
+    merged={str(r[0])[:16]:r[:6] for r in old+live if len(r)>=6 and str(r[0])[:10]>=str(today)}
+    rows=[merged[k] for k in sorted(merged)]
+    with MINI_LOCK:
+        MINI_CACHE[(key,unit)] = (time.time(),rows,False,'; '.join(errors))
+
+def _mini_history_load(key, today):
+    try:
+        url = ('https://api.upstox.com/v3/historical-candle/' + urllib.parse.quote(key,safe='') + '/minutes/1/' + str(today-timedelta(days=1)) + '/' + str(today-timedelta(days=25)))
+        with HISTORY_API_SLOTS:
+            response = HTTP_SESSION.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(5,20))
+        if response.status_code != 200: raise RuntimeError('Historical HTTP '+str(response.status_code))
+        rows = [r[:6] for r in response.json().get('data',{}).get('candles',[]) if len(r)>=6 and str(r[0])[:10]<str(today)]
+        days = sorted({str(r[0])[:10] for r in rows})[-10:]
+        with MINI_LOCK: MINI_HISTORY[key]=(today,[r for r in rows if str(r[0])[:10] in days])
+    except Exception as exc:
+        app.logger.warning('Mini history %s: %s',key,str(exc)[:200])
+    finally:
+        with MINI_LOCK:
+            MINI_HISTORY_BUSY.discard(key)
+            MINI_HISTORY_RETRY[key]=time.time()+30
+
+@app.route('/api/mover-mini-charts')
+def mover_mini_charts():
+    unit = request.args.get('tf', '1')
+    if unit not in ('1','5','15'): return jsonify(error='Invalid timeframe'),400
+    unit = int(unit)
+    symbols = list(dict.fromkeys(request.args.get('symbols','').upper().split(',')))[:40]
+    _, universe = get_active_universe_list(request.args.get("universe","FO"))
+    mapping = {str(x['symbol']).upper():x['isin'] for x in universe}
+    _mini_stream_ensure([mapping[s] for s in symbols if s in mapping])
+    out = {}
+    now = time.time()
+    today = datetime.now(PULLBACK_IST).date()
+    expanded = request.args.get('history') == '1' and len(symbols)==1
+    for symbol in symbols:
+        key = mapping.get(symbol)
+        if not key:
+            out[symbol] = {"candles":[],"error":"Instrument mapping unavailable","streaming":False}
+            continue
+        ck = (key,1)
+        with MINI_LOCK:
+            stamp, rows, busy, error = MINI_CACHE.get(ck,(0,[],False,''))
+            if not busy and now-stamp >= (15 if not rows else 30):
+                MINI_CACHE[ck] = (stamp,rows,True,error)
+                MINI_POOL.submit(_mini_load,key,1)
+        history_ready = False
+        if expanded:
+            with MINI_LOCK:
+                hist_day, history = MINI_HISTORY.get(key,(None,[]))
+                history_ready = hist_day == today
+                if not history_ready and key not in MINI_HISTORY_BUSY and now >= MINI_HISTORY_RETRY.get(key,0):
+                    MINI_HISTORY_BUSY.add(key)
+                    MINI_HISTORY_POOL.submit(_mini_history_load,key,today)
+            rows = history + rows if history_ready else rows
+        rows, streaming = _mini_merge(key,unit,rows)
+        if not expanded: rows = [r for r in rows if str(r[0])[:10]==str(today)]
+        out[symbol] = {'candles':rows,'updated':stamp,'error':error,'streaming':streaming,'history_ready':history_ready,'loading':busy}
+    return jsonify(out)
+
 
 if __name__ == "__main__":
     start_smart_orb_background_thread()

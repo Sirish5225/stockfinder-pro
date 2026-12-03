@@ -444,6 +444,18 @@ def journal_api():
         return jsonify(message='Unable to save trade to database. Check server logs.'),500
 
 
+# Reviewer accounts are deliberately separate from normal users and subscriptions.
+class PartnerDemoAccount(db.Model):
+    __tablename__ = 'partner_demo_account'
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(120), unique=True, nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    enabled = db.Column(db.Boolean, nullable=False, default=True)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    session_version = db.Column(db.String(64), nullable=False)
+    last_login = db.Column(db.DateTime, nullable=True)
+    login_count = db.Column(db.Integer, nullable=False, default=0)
+
 # Explicit Application Context with Guaranteed Table Creation
 with app.app_context():
     try:
@@ -2336,7 +2348,7 @@ def seo_sitemap():
 @app.route('/robots.txt')
 def seo_robots():
     from flask import Response
-    rules = ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /admin', 'Disallow: /account', 'Disallow: /settings', 'Disallow: /terminal', 'Disallow: /journal', 'Disallow: /checkout', 'Disallow: /login', 'Disallow: /signup', 'Disallow: /forgot-password', 'Disallow: /verify-otp', 'Disallow: /reset-password', 'Disallow: /logout', 'Sitemap: ' + SEO_HOME + 'sitemap.xml']
+    rules = ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /admin', 'Disallow: /account', 'Disallow: /settings', 'Disallow: /terminal', 'Disallow: /journal', 'Disallow: /checkout', 'Disallow: /login', 'Disallow: /signup', 'Disallow: /forgot-password', 'Disallow: /verify-otp', 'Disallow: /reset-password', 'Disallow: /logout', 'Disallow: /partner-demo', 'Sitemap: ' + SEO_HOME + 'sitemap.xml']
     return Response('\n'.join(rules) + '\n', mimetype='text/plain')
 
 
@@ -2872,6 +2884,15 @@ def prevent_auth_page_caching(response):
 @app.before_request
 def restrict_private_access():
     path = request.path
+    if path in PARTNER_DEMO_PATHS:
+        return None  # each demo route enforces its own authorization
+    if session.get('partner_demo_id'):
+        # Deny all production routes even if public access is enabled.
+        if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/sitemap.xml', '/robots.txt', '/favicon.png'):
+            return None
+        if path.startswith('/api/'):
+            return jsonify(message='Live APIs are unavailable to demo reviewers'), 403
+        return redirect(url_for('partner_demo_page'))
     if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout', '/sitemap.xml', '/robots.txt', '/favicon.png'):
         return None
     if path in ('/account','/account/profile','/account/subscription','/account/billing') and is_admin(current_user()):
@@ -2912,7 +2933,7 @@ def admin_console():
     payments = Payment.query.order_by(Payment.created_at.desc()).all()
     active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
     paid = [p for p in payments if p.status in ('paid','captured','success')]
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Demo Accounts','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Demo Accounts':'◉','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
 
 
 def end_login_session(rec, reason):
@@ -5067,6 +5088,139 @@ def momentum_stability():
         if not payload['updated'] or time.time()-payload['updated']>120:
             payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},message='Refreshing / awaiting verified candle data')
         return jsonify(status='success',**payload)
+
+
+# ===== Isolated partner review sandbox (never uses market-data APIs) =====
+PARTNER_DEMO_PATHS = frozenset(('/partner-demo/login', '/partner-demo', '/partner-demo/logout'))
+PARTNER_DEMO_LOCK = threading.Lock()
+PARTNER_DEMO_ATTEMPTS = {}
+
+def partner_demo_csrf():
+    if not session.get('partner_demo_csrf'):
+        session['partner_demo_csrf'] = secrets.token_urlsafe(32)
+    return session['partner_demo_csrf']
+
+def partner_demo_check_csrf():
+    if not hmac.compare_digest(session.get('partner_demo_csrf', ''), request.form.get('csrf', '')) or not session.get('partner_demo_csrf'):
+        abort(403)
+
+def partner_demo_current():
+    identity = session.get('partner_demo_id')
+    if not identity:
+        return None
+    row = db.session.get(PartnerDemoAccount, identity)
+    if not row or not row.enabled or row.expires_at <= datetime.utcnow() or not hmac.compare_digest(row.session_version, str(session.get('partner_demo_version',''))):
+        session.pop('partner_demo_id', None)
+        session.pop('partner_demo_version', None)
+        return None
+    return row
+
+@app.after_request
+def partner_demo_headers(response):
+    if request.path.startswith(('/partner-demo','/admin/demo-accounts')):
+        response.headers['Cache-Control'] = 'no-store, private'
+        response.headers['X-Robots-Tag'] = 'noindex, nofollow'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'"
+    return response
+
+PARTNER_DEMO_CSS = '''<style>*{box-sizing:border-box}body{margin:0;background:#080d15;color:#e6edf5;font:14px system-ui,sans-serif}main{max-width:1120px;margin:28px auto;padding:0 18px}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 24px;border-bottom:1px solid #35404d;background:#101823;flex-wrap:wrap}.brand{font-size:22px;font-weight:800;color:#f5ad36}a{color:#f5ad36}h1,h2,h3{margin:0 0 14px}p{color:#aebbc9;line-height:1.6}.panel{background:#111a25;border:1px solid #34404d;border-radius:14px;padding:18px;margin:14px 0}.notice{background:#352711;color:#ffd387;border:1px solid #9d7128;padding:14px;border-radius:10px;line-height:1.5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.stat{font-size:25px;font-weight:750}.green{color:#40d391}.red{color:#ff7777}.muted{color:#aebbc9}button,.btn{background:#f5ad36;color:#111820;border:0;border-radius:8px;padding:10px 15px;font-weight:750;cursor:pointer;text-decoration:none;display:inline-block}button.secondary{background:#202e3c;color:#e6edf5;border:1px solid #455364}label{display:block;margin:12px 0 6px}input,select{background:#080d15;color:#e6edf5;border:1px solid #48576a;border-radius:8px;padding:11px;width:100%;font:inherit}form.inline{display:inline-block;margin:3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:12px 10px;border-bottom:1px solid #33404d;white-space:nowrap}th{color:#aebbc9;font-size:12px;text-transform:uppercase}nav{display:flex;gap:8px;flex-wrap:wrap}nav button[aria-selected=true]{background:#f5ad36;color:#111820}.tab{display:none}.tab.active{display:block}.small{font-size:12px}.login{max-width:440px;margin:45px auto}.actions{display:flex;gap:8px;flex-wrap:wrap}.chart{width:100%;height:auto;max-height:250px}.tag{display:inline-block;border:1px solid #526277;border-radius:20px;padding:5px 10px;font-size:12px}.error{color:#ff9b91}@media(max-width:600px){header{padding:14px}main{margin:18px auto;padding:0 12px}.panel{padding:12px}td,th{padding:10px 8px}}</style>'''
+PARTNER_DEMO_LOGIN = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>StockFinderPro Partner Demo</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro</span><a href="/">Home</a></header><main class="login"><section class="panel"><h1>Partner demo</h1><p>Restricted reviewer access. All market values in the demo are synthetic. No broker connection or order execution.</p>{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><label for="email">Demo email</label><input id="email" name="email" type="email" required maxlength="120" autocomplete="username"><label for="password">Demo password</label><input id="password" name="password" type="password" required maxlength="256" autocomplete="current-password"><p><button type="submit">Open demo</button></p></form></section></main></body></html>'''
+
+@app.route('/partner-demo/login', methods=['GET','POST'])
+def partner_demo_login():
+    if partner_demo_current():
+        return redirect(url_for('partner_demo_page'))
+    error = None
+    if request.method == 'POST':
+        partner_demo_check_csrf()
+        ip = client_ip() or request.remote_addr or 'unknown'
+        now = time.monotonic()
+        with PARTNER_DEMO_LOCK:
+            for key in list(PARTNER_DEMO_ATTEMPTS):
+                if now-PARTNER_DEMO_ATTEMPTS[key][0] >= 300: PARTNER_DEMO_ATTEMPTS.pop(key,None)
+            started,count = PARTNER_DEMO_ATTEMPTS.get(ip,(now,0))
+            if count >= 8 or (ip not in PARTNER_DEMO_ATTEMPTS and len(PARTNER_DEMO_ATTEMPTS)>=4096):
+                return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error='Too many attempts. Try again in five minutes.'),429
+            PARTNER_DEMO_ATTEMPTS[ip] = (started,count+1)
+        email = request.form.get('email','').strip().lower()
+        password = request.form.get('password','')
+        row = PartnerDemoAccount.query.filter_by(email=email).first() if len(email)<=120 else None
+        if row and len(password)<=256 and row.enabled and row.expires_at>datetime.utcnow() and check_password_hash(row.password_hash,password):
+            # Do not establish a User or DeviceLogin record for a demo reviewer.
+            revoke_device_login()
+            session['partner_demo_id'] = row.id
+            session['partner_demo_version'] = row.session_version
+            row.last_login = datetime.utcnow()
+            row.login_count = (row.login_count or 0)+1
+            db.session.commit()
+            with PARTNER_DEMO_LOCK: PARTNER_DEMO_ATTEMPTS.pop(ip,None)
+            return redirect(url_for('partner_demo_page'))
+        error = 'Invalid credentials or demo access expired.'
+    return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error=error), (401 if error else 200)
+
+@app.route('/partner-demo/logout', methods=['POST'])
+def partner_demo_logout():
+    partner_demo_check_csrf()
+    session.pop('partner_demo_id',None)
+    session.pop('partner_demo_version',None)
+    session.pop('partner_demo_csrf',None)
+    return redirect(url_for('partner_demo_login'))
+
+@app.route('/admin/demo-accounts',methods=['GET','POST'])
+def admin_demo_accounts():
+    if not is_admin(current_user()): abort(403)
+    message = None
+    if request.method=='POST':
+        partner_demo_check_csrf()
+        action=request.form.get('action','')
+        if action=='create':
+            email=request.form.get('email','').strip().lower()
+            password=request.form.get('password','')
+            days=request.form.get('days',30,type=int)
+            if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or len(email)>120 or not 12<=len(password)<=128 or days is None or not 1<=days<=90:
+                abort(400,'Use a valid email, password of 12–128 characters and validity of 1–90 days.')
+            if PartnerDemoAccount.query.filter_by(email=email).first() or User.query.filter_by(email=email).first() or email==os.getenv('STOCKFINDER_ADMIN_EMAIL','').strip().lower():
+                abort(409,'Use a unique reviewer email, not an existing account.')
+            row=PartnerDemoAccount(email=email,password_hash=generate_password_hash(password,method='pbkdf2:sha256'),enabled=True,expires_at=datetime.utcnow()+timedelta(days=days),session_version=secrets.token_urlsafe(32),login_count=0)
+            db.session.add(row)
+        else:
+            row=db.session.get(PartnerDemoAccount,request.form.get('id',type=int))
+            if not row: abort(404)
+            if action=='disable': row.enabled=False
+            elif action=='enable':
+                if row.expires_at<=datetime.utcnow(): abort(400,'Renew expired access first.')
+                row.enabled=True
+            elif action=='renew':
+                days=request.form.get('days',30,type=int)
+                if days is None or not 1<=days<=90: abort(400)
+                row.expires_at=datetime.utcnow()+timedelta(days=days)
+                row.enabled=True
+            else: abort(400)
+            row.session_version=secrets.token_urlsafe(32)
+        db.session.commit()
+        return redirect(url_for('admin_demo_accounts'))
+    return render_template_string('''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Partner Demo Accounts</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro · Administration</span><a href="/admin">Back to admin</a></header><main><h1>Partner demo accounts</h1><div class="notice">Isolated demonstration only. No live market APIs, broker connections, payments, production user records or order execution are available to reviewers.</div><section class="panel"><h2>Create demo account</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="create"><div class="grid"><div><label for="email">Reviewer email</label><input id="email" name="email" type="email" maxlength="120" required></div><div><label for="password">Temporary password (12+ characters)</label><input id="password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></div><div><label for="days">Validity (days)</label><input id="days" name="days" type="number" min="1" max="90" value="30" required></div></div><p><button>Create demo account</button></p></form><p>Reviewer URL: <a href="/partner-demo/login">{{url}}</a>. Share the temporary credentials securely; passwords cannot be retrieved from the database.</p></section><section class="panel"><h2>Demo accounts</h2><div class="scroll"><table><thead><tr><th>Email</th><th>Status</th><th>Expiry (IST)</th><th>Last login (IST)</th><th>Logins</th><th>Actions</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{row.email}}</td><td>{{'Expired' if row.expires_at<=now else ('Active' if row.enabled else 'Disabled')}}</td><td>{{fmt(row.expires_at)}}</td><td>{{fmt(row.last_login) if row.last_login else 'Never'}}</td><td>{{row.login_count}}</td><td>{% for action,label in [('disable','Disable') if row.enabled else ('enable','Enable'),('renew','Renew 30 days')] %}<form method="post" class="inline"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{row.id}}"><input type="hidden" name="action" value="{{action}}"><button class="secondary">{{label}}</button></form>{% endfor %}</td></tr>{% else %}<tr><td colspan="6">No demo accounts yet.</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>''',css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),rows=PartnerDemoAccount.query.order_by(PartnerDemoAccount.id.desc()).all(),now=datetime.utcnow(),fmt=lambda v:(v+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M'),url='https://stockfinderpro.in/partner-demo/login')
+
+PARTNER_DEMO_HTML = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>StockFinderPro Review Demo</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro <span class="tag">Partner demo</span></span><form method="post" action="/partner-demo/logout"><input type="hidden" name="csrf" value="{{csrf}}"><button>Logout</button></form></header><main><div class="notice"><strong>SIMULATED DATA — NOT LIVE</strong><br>All symbols, prices, indicators and scanner results below are fictional examples. This isolated product walkthrough is not connected to a broker, does not calculate live signals and cannot execute orders. The production integration is not yet approved.</div><p>Review access expires {{expiry}} IST. Select a feature to explore its illustrative layout.</p><nav id="tabs" aria-label="Demo features">{% for name in ['Market Overview','Demand & Supply','Momentum Stability','VWAP Pullbacks','EMA Crossover','Open Interest','Watchlist','Trading Journal','Broker Connect'] %}<button class="secondary" type="button" data-tab="{{loop.index0}}" aria-selected="{{'true' if loop.first else 'false'}}">{{name}}</button>{% endfor %}</nav>
+<section class="tab active panel" data-page="0"><h2>Market overview</h2><div class="grid"><div class="panel"><span class="muted">Sample index</span><div class="stat">24,250</div><span class="green">+0.52%</span></div><div class="panel"><span class="muted">Advances</span><div class="stat green">126</div></div><div class="panel"><span class="muted">Declines</span><div class="stat red">74</div></div></div><h3>Sector heatmap</h3><div class="grid"><div class="panel green">Pharma +1.25%</div><div class="panel green">Auto +0.64%</div><div class="panel red">IT −0.82%</div><div class="panel red">Bank −0.30%</div></div></section>
+<section class="tab panel" data-page="1"><h2>Demand &amp; supply zones</h2><p>Illustrates multi-timeframe zone filtering, proximal/distal levels and fresh/tested classification.</p><label for="tf">Timeframe</label><select id="tf"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="15m">15-minute</option></select><div class="scroll"><table><thead><tr><th>Symbol</th><th>Pattern</th><th>Zone</th><th>Proximal</th><th>Distal</th><th>Status</th></tr></thead><tbody id="zones"></tbody></table></div><svg class="chart" viewBox="0 0 600 180" role="img" aria-label="Illustrative chart with demand and supply bands"><rect x="0" y="18" width="600" height="25" fill="#ff7777" opacity=".18"/><rect x="0" y="130" width="600" height="30" fill="#40d391" opacity=".18"/><polyline points="12,100 55,112 100,145 144,140 180,84 216,108 250,70 295,32 335,53 380,91 420,130 460,110 500,67 560,43 590,56" fill="none" stroke="#f5ad36" stroke-width="3"/><text x="12" y="35" fill="#ff9292" font-size="12">Supply example</text><text x="12" y="148" fill="#40d391" font-size="12">Demand example</text></svg></section>
+<section class="tab panel" data-page="2"><h2>Momentum stability</h2><p>Illustrative shortlist with strength score and duration. Scores are not success probabilities.</p><div class="scroll"><table><thead><tr><th>Symbol</th><th>Direction</th><th>Strength</th><th>Duration</th><th>State</th></tr></thead><tbody><tr><td>DEMO-A</td><td class="green">Bullish</td><td>88/100</td><td>25 min</td><td>Strong</td></tr><tr><td>DEMO-B</td><td class="red">Bearish</td><td>81/100</td><td>20 min</td><td>Watch</td></tr><tr><td>DEMO-C</td><td>Neutral</td><td>—</td><td>—</td><td>Structure broken</td></tr></tbody></table></div></section>
+<section class="tab panel" data-page="3"><h2>VWAP pullback scanner</h2><p>5-minute and 15-minute retest examples.</p><div class="scroll"><table><tr><th>Symbol</th><th>Timeframe</th><th>VWAP</th><th>Observation</th></tr><tr><td>DEMO-A</td><td>5M</td><td>102.50</td><td>Retest confirmed (example)</td></tr><tr><td>DEMO-B</td><td>15M</td><td>198.20</td><td>Waiting for confirmation</td></tr></table></div></section>
+<section class="tab panel" data-page="4"><h2>EMA crossover</h2><p>Sample 9/20 EMA crossover observations.</p><div class="scroll"><table><tr><th>Symbol</th><th>Timeframe</th><th>EMA 9</th><th>EMA 20</th></tr><tr><td>DEMO-A</td><td>5M</td><td>103.4</td><td>102.8</td></tr><tr><td>DEMO-B</td><td>15M</td><td>196.9</td><td>197.6</td></tr></table></div></section>
+<section class="tab panel" data-page="5"><h2>Open interest analysis</h2><div class="scroll"><table><tr><th>Symbol</th><th>Price change</th><th>OI change</th><th>Classification</th></tr><tr><td>DEMO-A</td><td>+1.4%</td><td>+2.2%</td><td>Long buildup</td></tr><tr><td>DEMO-B</td><td>−1.1%</td><td>+1.8%</td><td>Short buildup</td></tr></table></div></section>
+<section class="tab panel" data-page="6"><h2>Personal watchlist</h2><p>Try adding or clearing fictional symbols. Changes stay in this page only.</p><div class="actions"><button data-watch="DEMO-A">Add DEMO-A</button><button data-watch="DEMO-B">Add DEMO-B</button><button id="clear-watch" class="secondary">Clear</button></div><p id="watch-list">No symbols selected.</p></section>
+<section class="tab panel" data-page="7"><h2>Trading journal</h2><p>Try a hypothetical equity trade. Nothing is submitted or stored.</p><div class="grid"><div><label for="entry">Entry price</label><input id="entry" type="number" min="0" step=".01" value="100"></div><div><label for="exit">Exit price</label><input id="exit" type="number" min="0" step=".01" value="103"></div><div><label for="qty">Quantity</label><input id="qty" type="number" min="1" step="1" value="10"></div><div><label for="charges">Charges</label><input id="charges" type="number" min="0" step=".01" value="5"></div></div><p><button id="calc">Calculate sample net P/L</button></p><div id="pl" class="stat" aria-live="polite">—</div></section>
+<section class="tab panel" data-page="8"><h2>Broker connection — proposed workflow</h2><p>StockFinderPro account → official broker authorization → user's own permitted data session → individual analytical processing. No order execution is planned.</p><div class="panel"><strong>Zerodha Kite Connect</strong><p>Not integrated. Partner and exchange data-use permissions under review.</p><span class="tag">Unavailable in demo</span></div><p>Other broker integrations are also not available in this review sandbox.</p></section><p class="small">Informational product walkthrough, not investment advice. Actual scanner behavior and data availability depend on the production implementation and approvals.</p></main><script>
+const tabs=[...document.querySelectorAll('[data-tab]')],pages=[...document.querySelectorAll('[data-page]')];tabs.forEach(b=>b.addEventListener('click',()=>{tabs.forEach(t=>t.setAttribute('aria-selected',String(t===b)));pages.forEach(p=>p.classList.toggle('active',p.dataset.page===b.dataset.tab))}));const zoneData={daily:[['DEMO-A','DBR','Demand','99.50','98.20','Fresh'],['DEMO-B','RBD','Supply','205.00','208.00','Tested 1×']],weekly:[['DEMO-A','RBR','Demand','96.00','93.00','Fresh']],monthly:[['DEMO-B','DBD','Supply','215.00','222.00','Fresh']], '15m':[['DEMO-A','DBR','Demand','102.20','101.70','Fresh']]};function zones(){const body=document.getElementById('zones');body.replaceChildren();for(const row of zoneData[document.getElementById('tf').value]){const tr=document.createElement('tr');for(const v of row){const td=document.createElement('td');td.textContent=v;tr.appendChild(td)}body.appendChild(tr)}}document.getElementById('tf').addEventListener('change',zones);zones();const watch=new Set();function watchRender(){document.getElementById('watch-list').textContent=[...watch].join(' · ')||'No symbols selected.'}document.querySelectorAll('[data-watch]').forEach(b=>b.addEventListener('click',()=>{watch.add(b.dataset.watch);watchRender()}));document.getElementById('clear-watch').addEventListener('click',()=>{watch.clear();watchRender()});document.getElementById('calc').addEventListener('click',()=>{const [a,b,q,c]=['entry','exit','qty','charges'].map(id=>Number(document.getElementById(id).value));const el=document.getElementById('pl');if(![a,b,q,c].every(Number.isFinite)||a<=0||b<0||q<1||!Number.isInteger(q)||c<0){el.textContent='Enter valid sample values';return}const n=(b-a)*q-c;el.textContent='₹'+n.toFixed(2);el.className='stat '+(n>=0?'green':'red')});setTimeout(()=>location.replace('/partner-demo/login'),{{ttl}});
+</script></body></html>'''
+
+@app.route('/partner-demo')
+def partner_demo_page():
+    row=partner_demo_current()
+    if not row: return redirect(url_for('partner_demo_login'))
+    return render_template_string(PARTNER_DEMO_HTML,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),expiry=(row.expires_at+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M'),ttl=min(2147483647,max(1,int((row.expires_at-datetime.utcnow()).total_seconds()*1000))))
 
 
 if __name__ == "__main__":

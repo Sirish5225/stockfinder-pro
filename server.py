@@ -5091,7 +5091,7 @@ def momentum_stability():
 
 
 # ===== Isolated partner review sandbox (never uses market-data APIs) =====
-PARTNER_DEMO_PATHS = frozenset(('/partner-demo/login', '/partner-demo', '/partner-demo/logout'))
+PARTNER_DEMO_PATHS = frozenset(('/partner-demo/login', '/partner-demo', '/partner-demo/logout', '/partner-demo/status'))
 PARTNER_DEMO_LOCK = threading.Lock()
 PARTNER_DEMO_ATTEMPTS = {}
 
@@ -5123,6 +5123,8 @@ def partner_demo_headers(response):
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'"
+        if request.path == '/partner-demo':
+            response.headers['Content-Security-Policy'] = response.headers['Content-Security-Policy'].replace("connect-src 'none'", "connect-src 'self'")
     return response
 
 PARTNER_DEMO_CSS = '''<style>*{box-sizing:border-box}body{margin:0;background:#080d15;color:#e6edf5;font:14px system-ui,sans-serif}main{max-width:1120px;margin:28px auto;padding:0 18px}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 24px;border-bottom:1px solid #35404d;background:#101823;flex-wrap:wrap}.brand{font-size:22px;font-weight:800;color:#f5ad36}a{color:#f5ad36}h1,h2,h3{margin:0 0 14px}p{color:#aebbc9;line-height:1.6}.panel{background:#111a25;border:1px solid #34404d;border-radius:14px;padding:18px;margin:14px 0}.notice{background:#352711;color:#ffd387;border:1px solid #9d7128;padding:14px;border-radius:10px;line-height:1.5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.stat{font-size:25px;font-weight:750}.green{color:#40d391}.red{color:#ff7777}.muted{color:#aebbc9}button,.btn{background:#f5ad36;color:#111820;border:0;border-radius:8px;padding:10px 15px;font-weight:750;cursor:pointer;text-decoration:none;display:inline-block}button.secondary{background:#202e3c;color:#e6edf5;border:1px solid #455364}label{display:block;margin:12px 0 6px}input,select{background:#080d15;color:#e6edf5;border:1px solid #48576a;border-radius:8px;padding:11px;width:100%;font:inherit}form.inline{display:inline-block;margin:3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:12px 10px;border-bottom:1px solid #33404d;white-space:nowrap}th{color:#aebbc9;font-size:12px;text-transform:uppercase}nav{display:flex;gap:8px;flex-wrap:wrap}nav button[aria-selected=true]{background:#f5ad36;color:#111820}.tab{display:none}.tab.active{display:block}.small{font-size:12px}.login{max-width:440px;margin:45px auto}.actions{display:flex;gap:8px;flex-wrap:wrap}.chart{width:100%;height:auto;max-height:250px}.tag{display:inline-block;border:1px solid #526277;border-radius:20px;padding:5px 10px;font-size:12px}.error{color:#ff9b91}@media(max-width:600px){header{padding:14px}main{margin:18px auto;padding:0 12px}.panel{padding:12px}td,th{padding:10px 8px}}</style>'''
@@ -5220,7 +5222,19 @@ const tabs=[...document.querySelectorAll('[data-tab]')],pages=[...document.query
 def partner_demo_page():
     row=partner_demo_current()
     if not row: return redirect(url_for('partner_demo_login'))
-    return render_template_string(PARTNER_DEMO_HTML,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),expiry=(row.expires_at+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M'),ttl=min(2147483647,max(1,int((row.expires_at-datetime.utcnow()).total_seconds()*1000))))
+    # Separate static copy of the existing terminal, with browser-only fictional fixtures.
+    page = Path(basedir, 'partner_demo.html')
+    if not page.is_file():
+        return 'Partner demo file missing. Upload partner_demo.html next to server.py.', 503
+    html = page.read_text(encoding='utf-8')
+    html = html.replace('__DEMO_CSRF__', partner_demo_csrf()).replace('__DEMO_EXPIRY__', (row.expires_at+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M')).replace('__DEMO_TTL__', str(min(2147483647,max(1,int((row.expires_at-datetime.utcnow()).total_seconds()*1000)))))
+    return html
+
+@app.route('/partner-demo/status')
+def partner_demo_status():
+    if not partner_demo_current():
+        return jsonify(active=False), 401
+    return jsonify(active=True)
 
 
 if __name__ == "__main__":

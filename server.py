@@ -1239,7 +1239,7 @@ def _fetch_equity_quotes(univ_type="FO"):
 
                 chunk_results.append({
                     "symbol": sym, "name": item["name"], "sector": item.get("sector", "NIFTY 500"),
-                    "ltp": ltp, "pricePct": price_pct, "volume": volume, "volMultiplier": round(vol_spike, 2),
+                    "ltp": ltp, "pricePct": price_pct, "openPrice": open_p, "volume": volume, "volMultiplier": round(vol_spike, 2),
                     "oi": oi_info.get("oi"), "prevOi": oi_info.get("prevOi"),
                     "oiContract": oi_info.get("oiContract"), "oiExpiry": oi_info.get("oiExpiry"), "prevOiSource": oi_info.get("prevOiSource"),
                     "oiSource": oi_info.get("oiSource"), "oiPct": oi_pct,
@@ -2274,6 +2274,85 @@ body{min-height:100dvh!important;height:auto!important;background:radial-gradien
 with open(os.path.join(basedir, 'landing.html'), encoding='utf-8') as landing_file:
     LANDING_PAGE_HTML = landing_file.read()
 
+# Public SEO endpoints; private terminal and API authorization are unchanged.
+SEO_HOME = "https://stockfinderpro.in/"
+SEO_TITLE = "StockFinderPro | Intraday Stock Screener & Demand Supply Zones"
+SEO_DESCRIPTION = "Explore StockFinderPro, an Indian stock market screener for intraday setups, demand and supply zones, momentum stability, VWAP pullbacks, sector heatmaps and open interest analysis."
+
+
+def seo_landing_template(html):
+    # Update only the head of the existing landing template, keeping all body markup.
+    def update_head(match):
+        head = match.group(1)
+        head = re.sub(r'<title\b[^>]*>.*?</title\s*>', '', head, flags=re.I | re.S)
+        def strip_managed(tag_match):
+            tag = tag_match.group(0)
+            attrs = dict((key.lower(), value1 or value2 or value3) for key, value1, value2, value3 in re.findall(r"([\w:-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", tag))
+            if tag.lower().startswith('<meta'):
+                if attrs.get('name','').lower() in ('description','robots','googlebot','twitter:card','twitter:title','twitter:description') or attrs.get('property','').lower() in ('og:title','og:description','og:url','og:type','og:site_name'):
+                    return ''
+            elif set(attrs.get('rel','').lower().split()) & {'canonical','icon','apple-touch-icon','apple-touch-icon-precomposed'}:
+                return ''
+            return tag
+        head = re.sub(r'<(?:meta|link)\b[^>]*>', strip_managed, head, flags=re.I)
+        # Avoid duplicating existing WebSite JSON-LD (leave other schema intact).
+        def strip_website(m):
+            try:
+                data = json.loads(m.group(1))
+                if isinstance(data, dict) and data.get('@type') == 'WebSite':
+                    return ''
+            except (TypeError, ValueError):
+                pass
+            return m.group(0)
+        head = re.sub(r'<script\b[^>]*type=[\"\']application/ld\+json[\"\'][^>]*>(.*?)</script\s*>', strip_website, head, flags=re.I | re.S)
+        schema = json.dumps({'@context':'https://schema.org','@type':'WebSite','name':'StockFinderPro','alternateName':'Stock Finder Pro','url':SEO_HOME}, ensure_ascii=False)
+        tags = f"""
+<title>{SEO_TITLE.replace('&', '&amp;')}</title>
+<meta name="description" content="{SEO_DESCRIPTION}">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="{SEO_HOME}">
+<link rel="icon" type="image/png" sizes="96x96" href="/favicon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="StockFinderPro">
+<meta property="og:title" content="{SEO_TITLE.replace('&', '&amp;')}">
+<meta property="og:description" content="{SEO_DESCRIPTION}">
+<meta property="og:url" content="{SEO_HOME}">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="{SEO_TITLE.replace('&', '&amp;')}">
+<meta name="twitter:description" content="{SEO_DESCRIPTION}">
+<script type="application/ld+json">{schema}</script>
+"""
+        return '<head>' + head + tags + '</head>'
+    return re.sub(r'<head\b[^>]*>(.*?)</head\s*>', update_head, html, count=1, flags=re.I | re.S)
+
+
+@app.route('/sitemap.xml')
+def seo_sitemap():
+    from flask import Response
+    xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>' + SEO_HOME + '</loc></url>\n</urlset>\n'
+    return Response(xml, mimetype='application/xml')
+
+
+@app.route('/robots.txt')
+def seo_robots():
+    from flask import Response
+    rules = ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /admin', 'Disallow: /account', 'Disallow: /settings', 'Disallow: /terminal', 'Disallow: /journal', 'Disallow: /checkout', 'Disallow: /login', 'Disallow: /signup', 'Disallow: /forgot-password', 'Disallow: /verify-otp', 'Disallow: /reset-password', 'Disallow: /logout', 'Sitemap: ' + SEO_HOME + 'sitemap.xml']
+    return Response('\n'.join(rules) + '\n', mimetype='text/plain')
+
+
+@app.route('/favicon.png')
+def seo_favicon():
+    return send_from_directory(basedir, 'favicon.png', mimetype='image/png')
+
+
+@app.after_request
+def seo_private_noindex(response):
+    path = request.path
+    if path in ('/login','/signup','/forgot-password','/verify-otp','/reset-password','/logout','/terminal','/journal','/checkout','/account','/settings','/admin') or path.startswith(('/api/','/admin/','/account/','/settings/')):
+        response.headers['X-Robots-Tag'] = 'noindex, nofollow'
+    return response
+
+
 # ================= FLASK ROUTING & AUTHENTICATION =================
 @app.route("/landing-hero.png")
 def landing_hero_asset():
@@ -2283,7 +2362,7 @@ def landing_hero_asset():
 def landing_page():
     # Always show the landing page, even if a login session exists.
     # Login/signup routes handle subscription-based redirects separately.
-    return render_template_string(LANDING_PAGE_HTML, support_email=os.getenv("SUPPORT_EMAIL", "").strip())
+    return render_template_string(seo_landing_template(LANDING_PAGE_HTML), support_email=os.getenv("SUPPORT_EMAIL", "").strip())
 
 @app.route("/plans")
 def plans_page():
@@ -2793,7 +2872,7 @@ def prevent_auth_page_caching(response):
 @app.before_request
 def restrict_private_access():
     path = request.path
-    if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout'):
+    if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout', '/sitemap.xml', '/robots.txt', '/favicon.png'):
         return None
     if path in ('/account','/account/profile','/account/subscription','/account/billing') and is_admin(current_user()):
         return redirect(url_for('admin_console'))
@@ -4823,6 +4902,171 @@ def mover_mini_charts():
         if not expanded: rows = [r for r in rows if str(r[0])[:10]==str(today)]
         out[symbol] = {'candles':rows,'updated':stamp,'error':error,'streaming':streaming,'history_ready':history_ready,'loading':busy}
     return jsonify(out)
+
+
+# ================= MOMENTUM STABILITY (F&O) =================
+MS_LOCK = threading.Lock()
+MS_STATE = {'busy': False, 'started': 0, 'updated': 0, 'date': '', 'rows': [], 'qualifiedRows': [], 'warnings': [], 'message': 'Waiting for completed candles', 'checked': 0, 'diagnostics': {}, 'universeCount': 0, 'quoteCount': 0}
+MS_FRAMES = {}
+MS_FRAME_LOCK = threading.Lock()
+MS_ROTATE = 0
+
+
+def _ms_stock(item, quote, market, sector, now):
+    def reject(reason): return None, reason
+    bucket = pd.Timestamp(now).floor('5min')
+    key = item['isin']
+    with MS_FRAME_LOCK: cached = MS_FRAMES.get(key)
+    if cached and cached[0] == bucket:
+        f = cached[1]
+    else:
+        try: f = _pb_frame(_pb_candles(key, 5, diagnostic=True), 5)
+        except Exception: return reject('Candle API unavailable / rate limited')
+        if not f.empty: f=f[(f.ts.dt.date==now.date()) & (f.ts+pd.Timedelta(minutes=5)<=pd.Timestamp(now))].reset_index(drop=True)
+        if len(f)<9: return reject('Insufficient completed 5m candles')
+        if f.ts.iloc[0].strftime('%H:%M')!='09:15': return reject('Session opening candles missing')
+        if not all(f.ts.diff().dropna()==pd.Timedelta(minutes=5)): return reject('Incomplete candle sequence')
+        if f.ts.iloc[-1]+pd.Timedelta(minutes=5)!=bucket: return reject('Latest 5m candle delayed')
+        with MS_FRAME_LOCK: MS_FRAMES[key]=(bucket,f)
+    last_end=f.ts.iloc[-1]+pd.Timedelta(minutes=5)
+    c,h,l,v=f.close,f.high,f.low,f.volume
+    if (v<0).any() or v.sum()<=0: return reject('Volume unavailable')
+    vw=((h+l+c)/3*v).cumsum()/v.cumsum().replace(0,np.nan)
+    if not np.isfinite(vw.iloc[-1]): return reject('VWAP unavailable')
+    g=f.set_index('ts').resample('15min',origin='start_day').agg({'open':'first','high':'max','low':'min','close':'last','volume':'sum'})
+    counts=f.set_index('ts').close.resample('15min',origin='start_day').count()
+    g=g[(counts==3)&(g.index+pd.Timedelta(minutes=15)<=pd.Timestamp(now))].dropna()
+    if len(g)<3: return reject('Insufficient completed 15m candles')
+    p=float(quote['ltp']); day=float(quote['pricePct']); vwap=float(vw.iloc[-1])
+    ema=g.close.ewm(span=3,adjust=False).mean()
+    d=1 if g.close.iloc[-1]>ema.iloc[-1] and g.close.iloc[-1]>g.close.iloc[-3] else -1 if g.close.iloc[-1]<ema.iloc[-1] and g.close.iloc[-1]<g.close.iloc[-3] else 0
+    if not d: return reject('15m directional trend not confirmed')
+    stable=0
+    for i in range(len(f)-1,-1,-1):
+        if not np.isfinite(vw.iloc[i]) or d*(float(c.iloc[i])-float(vw.iloc[i]))<=0: break
+        stable+=5
+    if stable<15: return reject('VWAP-side momentum below 15 minutes')
+    if d*(p-vwap)<=0: return reject('Live price crossed VWAP')
+    structure=float(l.iloc[-3:].min() if d==1 else h.iloc[-3:].max())
+    if d*(p-structure)<=0: return reject('Live price broke recent structure')
+    sector_rel=d*(day-sector) if sector is not None else None
+    market_rel=d*(day-market)
+    baseline=float(v.iloc[-7:-1].mean()); ratio=float(v.iloc[-1]/baseline) if baseline>0 else None
+    # Confirm structure first; market, sector, OI and volume adjust rank only.
+    score=65+min(10,max(0,(stable-15)/6))
+    score+=5 if d*market>0 else 0
+    score+=5 if sector is not None and d*sector>0 else 0
+    score+=min(5,max(0,sector_rel or 0)*5)+min(3,max(0,market_rel)*3)
+    score+=min(5,max(0,(ratio or 0)-0.5)*5)
+    oi=quote.get('buildup','Unavailable') if quote.get('oiVerified') else 'Unavailable'
+    if oi==('Long Buildup' if d==1 else 'Short Buildup'): score+=5
+    elif oi==('Short Buildup' if d==1 else 'Long Buildup'): score-=5
+    notes=[]
+    if d*market<=0: notes.append('Against / flat market')
+    if sector is None: notes.append('Sector unavailable')
+    elif d*sector<=0: notes.append('Against / flat sector')
+    if d*(float(c.iloc[-1])-float(c.iloc[-4]))<=0: notes.append('Recent pullback / weakening')
+    return {'symbol':item['symbol'],'sector':item.get('sector','General'),'direction':'Bullish' if d==1 else 'Bearish','score':int(round(min(100,score))),'minutes':stable,'ltp':p,'vwap':round(vwap,2),'structure':round(structure,2),'volumeRatio':round(ratio,2) if ratio is not None else None,'oi':oi,'relativeSector':round(sector_rel,2) if sector_rel is not None else None,'relativeMarket':round(market_rel,2),'barTime':last_end.strftime('%H:%M'),'history':[],'context':'; '.join(notes)}, 'Qualified'
+
+def _ms_select(candidates, previous):
+    selected=[]
+    for direction in ('Bullish','Bearish'):
+        available={r['symbol']:r for r in candidates if r['direction']==direction}
+        incumbents=[available.pop(r['symbol']) for r in previous if r['direction']==direction and r['symbol'] in available]
+        incumbents.sort(key=lambda r:-r['score'])
+        for r in sorted(available.values(),key=lambda r:-r['score']):
+            if len(incumbents)<3: incumbents.append(r)
+            else:
+                weakest=min(incumbents,key=lambda x:x['score'])
+                if r['score']>=weakest['score']+10: incumbents.remove(weakest); incumbents.append(r)
+        selected.extend(sorted(incumbents,key=lambda r:-r['score'])[:3])
+    return selected
+
+def _ms_worker(now, previous):
+    global MS_ROTATE
+    try:
+        quotes=fetch_live_upstox_quotes('FO')
+        if not isinstance(quotes,list) or not quotes: raise RuntimeError('Quote feed unavailable')
+        _, universe=get_active_universe_list('FO')
+        mapping={x['symbol']:x for x in universe}
+        qmap={q['symbol']:q for q in quotes if q['symbol'] in mapping and math.isfinite(float(q['pricePct'])) and float(q['ltp'])>0}
+        quotes=list(qmap.values())
+        if not quotes or len(quotes)<max(1,len(mapping)*0.8): raise RuntimeError('Incomplete quote feed')
+        market=sum(float(q['pricePct']) for q in quotes)/len(quotes)
+        buckets={}
+        for q in quotes: buckets.setdefault(q['sector'],[]).append(float(q['pricePct']))
+        sectors={k:sum(vals)/len(vals) for k,vals in buckets.items() if len(vals)>=2}
+        chosen={r['symbol'] for r in previous if r['symbol'] in qmap}
+        def open_move(q):
+            op=float(q.get('openPrice') or 0)
+            return 100*(float(q['ltp'])/op-1) if op>0 else float(q['pricePct'])
+        for d in (1,-1):
+            for ranker,limit in ((lambda q:d*float(q['pricePct']),5),(lambda q:d*open_move(q),5),(lambda q:d*(float(q['pricePct'])-sectors.get(q['sector'],market)),4)):
+                chosen.update(q['symbol'] for q in sorted(quotes,key=ranker,reverse=True)[:limit] if ranker(q)>0)
+        # Rotate through the remainder so quieter stocks can qualify too.
+        rotating=sorted(qmap)
+        start=MS_ROTATE%len(rotating)
+        chosen.update((rotating+rotating)[start:start+8]); MS_ROTATE=(start+8)%len(rotating)
+        candidates=[]; checked=0; errors=0
+        diagnostics={}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            jobs={pool.submit(_ms_stock,mapping[s],qmap[s],market,sectors.get(qmap[s]['sector']),now):s for s in chosen if s in mapping}
+            for job in concurrent.futures.as_completed(jobs):
+                checked+=1; symbol=jobs[job]
+                try:
+                    row,reason=job.result(); diagnostics[symbol]=reason
+                    if row: candidates.append(row)
+                except Exception:
+                    errors+=1; diagnostics[symbol]='Candle processing error'
+        old={r['symbol']:r for r in previous}; warnings=[]
+        # A previous structural boundary must not silently move against a shortlisted stock.
+        invalidated=set()
+        for prior in previous:
+            q=qmap.get(prior['symbol']); d=1 if prior['direction']=='Bullish' else -1
+            if q and (d*(q['ltp']-prior['structure'])<=0 or d*(q['ltp']-prior['vwap'])<=0):
+                invalidated.add(prior['symbol'])
+        for sym in invalidated: diagnostics[sym]='Previous VWAP / structure breached'
+        candidates=[r for r in candidates if r['symbol'] not in invalidated]
+        selected=_ms_select(candidates,previous)
+        for r in selected:
+            prior=old.get(r['symbol'],{})
+            history=list(prior.get('history',[])) if prior.get('direction')==r['direction'] else []
+            if not history or history[-1]['time']!=r['barTime']: history.append({'time':r['barTime'],'score':r['score']})
+            r['history']=history[-12:]
+            r['warning']='Weakening' if prior and prior['score']-r['score']>=10 else 'Monitoring'
+            if prior and prior.get('direction')==r['direction']:
+                r['structure']=max(r['structure'],prior['structure']) if r['direction']=='Bullish' else min(r['structure'],prior['structure'])
+        selected_symbols={r['symbol'] for r in selected}
+        for r in candidates: diagnostics[r['symbol']]='Qualified — shortlisted' if r['symbol'] in selected_symbols else 'Qualified — below shortlist rank'
+        qualified={r['symbol'] for r in candidates}
+        for r in previous:
+            if r['symbol'] in qualified: continue
+            q=qmap.get(r['symbol']); d=1 if r['direction']=='Bullish' else -1
+            reason='Confirmation lost or candle data unavailable'
+            if q and d*(q['ltp']-r['structure'])<=0: reason='Structure level breached'
+            elif q and d*(q['ltp']-r['vwap'])<=0: reason='VWAP level breached'
+            warnings.append({'symbol':r['symbol'],'reason':reason})
+        with MS_LOCK: MS_STATE.update(rows=selected,qualifiedRows=sorted(candidates,key=lambda r:(r['direction'],-r['score'],r['symbol'])),warnings=warnings,checked=checked,updated=time.time(),diagnostics=diagnostics,universeCount=len(mapping),quoteCount=len(quotes),message=('Observational shortlist' if selected else 'No confirmed stocks in this scan — see diagnostics') + (f' · {errors} candidate errors' if errors else ''))
+    except Exception as exc:
+        with MS_LOCK: MS_STATE.update(rows=[],qualifiedRows=[],warnings=[],updated=time.time(),message='Market data unavailable; shortlist withheld',checked=0,diagnostics={},universeCount=0,quoteCount=0)
+    finally:
+        with MS_LOCK: MS_STATE['busy']=False
+
+@app.route('/api/momentum-stability')
+def momentum_stability():
+    now=datetime.now(PULLBACK_IST); date=str(now.date()); clock=now.hour*60+now.minute
+    with MS_LOCK:
+        if MS_STATE['date']!=date and not MS_STATE['busy']:
+            MS_STATE.update(date=date,started=0,updated=0,rows=[],qualifiedRows=[],warnings=[],checked=0,diagnostics={},universeCount=0,quoteCount=0,message='Waiting for completed candles')
+        if now.weekday()>=5 or not 600<=clock<930:
+            return jsonify(status='success',rows=[],qualifiedRows=[],warnings=[],checked=0,message='Scanner active 10:00–15:30 IST on trading weekdays',busy=False)
+        if not MS_STATE['busy'] and time.time()-MS_STATE['started']>=60:
+            MS_STATE.update(busy=True,started=time.time())
+            threading.Thread(target=_ms_worker,args=(now,list(MS_STATE['rows'])),daemon=True).start()
+        payload=dict(MS_STATE)
+        if not payload['updated'] or time.time()-payload['updated']>120:
+            payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},message='Refreshing / awaiting verified candle data')
+        return jsonify(status='success',**payload)
 
 
 if __name__ == "__main__":

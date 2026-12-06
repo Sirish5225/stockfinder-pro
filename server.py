@@ -5476,8 +5476,6 @@ def momentum_stability():
             payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},message='Refreshing / awaiting verified candle data')
         return jsonify(status='success',**payload)
 
-
-
 # Support assistant: local help is always available; external model is opt-in.
 _SUPPORT_RATE = {}
 _SUPPORT_LOCK = threading.Lock()

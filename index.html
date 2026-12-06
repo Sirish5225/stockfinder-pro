@@ -1351,7 +1351,7 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
       <button class="bnav-btn active" id="bnav-scr" onclick="sfpNavigate('stocks')"><span class="icon">📊</span><span>Screener</span></button>
       <button class="bnav-btn" id="bnav-sec" onclick="switchTab('sec')"><span class="icon">🥧</span><span>Sectors</span></button>
       <button class="bnav-btn" id="bnav-zones" onclick="switchTab('zones')"><span class="icon">🎯</span><span>Zones</span></button>
-      <button class="bnav-btn" id="bnav-watchlist" onclick="switchTab('watchlist')"><span class="icon">⭐</span><span>Watchlist</span></button>
+      <button class="bnav-btn" id="bnav-watchlist" onclick="switchTab('watchlist')"><span class="icon">⭐</span><span>Watchlist</span></button><button type="button" class="bnav-btn" id="bnav-help" aria-controls="sfp-help" aria-expanded="false"><span class="icon">✦</span><span>AI Support</span></button>
     </nav>
   </div>
 
@@ -1431,7 +1431,7 @@ function miniExpand(el){miniClose();if(!miniDialog){miniDialog=document.createEl
 
 function miniToggle(){miniOn=!miniOn;miniReset();}
 function miniReset(){miniClose();miniEpoch++;document.getElementById('mini-grid').hidden=!miniOn;document.getElementById('mini-tables').hidden=miniOn;document.getElementById('mini-toggle').textContent=miniOn?'Table view':'Mini charts';for(const el of document.getElementById('mini-grid').children)miniDispose(el);document.getElementById('mini-grid').replaceChildren();if(miniOn){miniBuild();miniRefresh();}}
-function miniBuild(){const grid=document.getElementById('mini-grid');const wanted=new Set(miniMovers.map(s=>s.symbol));for(const el of [...grid.children])if(!wanted.has(el.dataset.symbol)){miniDispose(el);el.remove();}for(const s of miniMovers){let el=[...grid.children].find(e=>e.dataset.symbol===s.symbol);if(!el){el=document.createElement('article');el.className='mini-card';el.dataset.symbol=s.symbol;el.innerHTML='<div class="mini-head"><strong></strong><span></span></div><div class="mini-plot"></div><div class="mini-meta">Loading market candles…</div><div class="mini-actions"><button type="button" data-reset>↺ Reset</button><button type="button" data-expand>⛶ Expand</button></div>';el.querySelector("[data-reset]").onclick=()=>miniFit(el);el.querySelector("[data-expand]").onclick=()=>miniExpand(el);grid.append(el);}el.querySelector('strong').textContent=s.symbol;const price=el.querySelector('.mini-head span');price.textContent='₹'+Number(s.ltp).toFixed(2)+' ('+Number(s.pricePct).toFixed(2)+'%)';price.style.color=Number(s.pricePct)>0?'var(--green)':'var(--red)';grid.append(el);}}
+function miniBuild(){const grid=document.getElementById('mini-grid');const wanted=new Set(miniMovers.map(s=>s.symbol));for(const el of [...grid.children])if(!wanted.has(el.dataset.symbol)){miniDispose(el);el.remove();}for(const s of miniMovers){let el=[...grid.children].find(e=>e.dataset.symbol===s.symbol);if(!el){el=document.createElement('article');el.className='mini-card';el.dataset.symbol=s.symbol;el.innerHTML='<div class="mini-head"><strong></strong><span></span></div><div class="mini-plot"></div><div class="mini-meta">Loading market candles…</div><div class="mini-actions"><button type="button" data-reset>↺ Reset</button><button type="button" data-expand>⛶ Expand</button></div>';el.querySelector("[data-reset]").onclick=()=>miniFit(el);el.querySelector("[data-expand]").onclick=()=>miniExpand(el);grid.append(el);}el.querySelector('strong').textContent=s.symbol;if(!el.querySelector('.sfp-inline-star'))el.querySelector('strong').insertAdjacentHTML('beforebegin',sfpStar(s.symbol));const price=el.querySelector('.mini-head span');price.textContent='₹'+Number(s.ltp).toFixed(2)+' ('+Number(s.pricePct).toFixed(2)+'%)';price.style.color=Number(s.pricePct)>0?'var(--green)':'var(--red)';grid.append(el);}}
 function miniDispose(el){if(miniSource===el)miniClose();if(el._observer)el._observer.disconnect();if(el._chart)el._chart.remove();}
 function miniDraw(el,data){
  el._lastData=data;const plot=el.querySelector('.mini-plot'),meta=el.querySelector('.mini-meta');
@@ -1455,7 +1455,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     let currentTab = 'scr', currentFilter = 'MOMENTUM_STABILITY', currentUniverse = 'FO', currentZoneTF = 'day';
     let marketStocks = [], sectorsData = [], rawZonesData = [];
     let watchlistSymbols = new Set();
-    let watchlistReady = false, watchlistBusy = false;
+    let watchlistReady = false, watchlistBusy = false, watchlistLoading = null;
     const indexPrices = new Map();
     let selectedHeatmapSector = null;
     let autoRefreshInterval = null, tickerInterval = null, fetchRequestId = 0;
@@ -1488,13 +1488,38 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       fetchTickerBar(); fetchData(); startIntervals(); fetchSmartORBSignals();
     });
 
+
+    function sfpStar(symbol) {
+      symbol=String(symbol||'').trim().toUpperCase();
+      if(!/^[A-Z0-9&_.-]+$/.test(symbol))return '';
+      const saved=watchlistSymbols.has(symbol);
+      const safe=symbol.replace(/&/g,'&amp;');
+      return `<button type="button" class="watchlist-btn sfp-inline-star ${saved?'starred':''}" data-watch-symbol="${safe}" aria-pressed="${saved}" aria-label="${saved?'Remove':'Add'} ${safe} ${saved?'from':'to'} watchlist" title="${saved?'Remove from':'Add to'} watchlist">${saved?'★':'☆'}</button>`;
+    }
+    document.addEventListener('click',e=>{
+      const star=e.target.closest('.sfp-inline-star');
+      if(!star)return;
+      e.preventDefault();e.stopPropagation();toggleWatchlist(star.dataset.watchSymbol);
+    },true);
+    function sfpSyncStars(){
+      document.querySelectorAll('.sfp-inline-star').forEach(el=>{
+        const saved=watchlistSymbols.has(el.dataset.watchSymbol);
+        el.classList.toggle('starred',saved);
+        el.textContent=saved?'★':'☆';
+        el.setAttribute('aria-pressed',String(saved));
+        el.setAttribute('aria-label',`${saved?'Remove':'Add'} ${el.dataset.watchSymbol} ${saved?'from':'to'} watchlist`);
+        el.title=saved?'Remove from watchlist':'Add to watchlist';
+      });
+    }
     function refreshWatchlistUI() {
+      sfpSyncStars();
       renderTable();
       if (currentTab === 'watchlist') renderWatchlistTable();
     }
     async function loadWatchlistFromStorage() {
       if (watchlistBusy) return;
-      try {
+      if(watchlistLoading)return watchlistLoading;
+      watchlistLoading=(async()=>{try {
         const res = await fetch('/api/watchlist', {cache:'no-store'});
         const data = await res.json();
         if (!res.ok || data.status !== 'success') throw Error(data.message || 'Unable to load watchlist');
@@ -1503,6 +1528,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         document.getElementById('watchlist-message').textContent = '';
         refreshWatchlistUI();
       } catch(e) { document.getElementById('watchlist-message').textContent = 'Unable to load saved watchlist. Reopen to retry.'; }
+      })();try{return await watchlistLoading;}finally{watchlistLoading=null;}
     }
     async function updateWatchlist(path, payload) {
       if (watchlistBusy || !watchlistReady) return;
@@ -1518,7 +1544,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     }
     function toggleWatchlist(symbol) {
       symbol = symbol.toUpperCase();
-      if (!watchlistReady) { loadWatchlistFromStorage(); return; }
+      if (!watchlistReady) { loadWatchlistFromStorage().then(()=>{if(watchlistReady&&!watchlistBusy)updateWatchlist('toggle',{symbol,saved:!watchlistSymbols.has(symbol)});}); return; }
       updateWatchlist('toggle',{symbol,saved:!watchlistSymbols.has(symbol)});
     }
     function clearWatchlist() {
@@ -1539,7 +1565,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           container.innerHTML = json.data.map(s => `
             <div style="background: var(--input-bg); padding: 0.8rem; border-radius: 8px; border: var(--glass-border);">
               <div style="display: flex; justify-content: space-between; font-weight: 700;">
-                <a href="https://in.tradingview.com/chart/?symbol=NSE%3A${s.symbol}" target="_blank" class="stock-link">${s.symbol}</a>${sfpNewsBadge(s.symbol)}
+                ${sfpStar(s.symbol)}<a href="https://in.tradingview.com/chart/?symbol=NSE%3A${s.symbol}" target="_blank" class="stock-link">${s.symbol}</a>${sfpNewsBadge(s.symbol)}
                 <span class="badge ${s.bias && s.bias.includes('BULLISH') ? 'badge-green' : 'badge-red'}">${s.bias}</span>
             </div>
               <div style="font-size: 0.75rem; color: var(--muted); margin-top: 4px;">Sector: ${s.sector || 'N/A'} | LTP: ₹${s.ltp || '0.00'}</div>
@@ -1608,7 +1634,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       const list=pbData.filter(x=>(dir==='All'||x.direction===dir)&&(momentum==='All'||x.momentum===momentum)&&(pattern==='All'||x.pattern===pattern));
       const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
       document.getElementById('pb-tbody').innerHTML=list.length?list.map(x=>`<tr>
-        <td><a class="stock-link" target="_blank" rel="noopener" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(x.symbol)}">${esc(x.symbol)}</a></td>
+        <td>${sfpStar(x.symbol)}<a class="stock-link" target="_blank" rel="noopener" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(x.symbol)}">${esc(x.symbol)}</a></td>
         <td>${esc(x.pattern)}</td>
         <td><span class="badge ${x.direction==='Bullish'?'badge-green':'badge-red'}">${esc(x.direction)} ${esc(x.state)}</span></td>
         <td>${esc(x.sessionDate)} ${esc(x.time)}</td><td>${esc(x.momentum)}</td>
@@ -1816,11 +1842,11 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         const tbody = document.getElementById(id);
         if (!tbody) return;
         tbody.innerHTML = list.length ? list.map(s => {
-          const symbol = String(s.symbol || '').toUpperCase().replace(/[^A-Z0-9_.-]/g,'');
+          const symbol = String(s.symbol || '').toUpperCase().replace(/[^A-Z0-9&_.-]/g,'');
           const pct = Number(s.pricePct);
           const mult = Number(s.volMultiplier);
           const volume = Number.isFinite(mult) && mult > 0 ? mult.toFixed(1) + '×' : '—';
-          return `<tr><td><div class="sfpm-dual-stock"><a class="stock-link" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener noreferrer">${safe(symbol)}</a>${typeof sfpNewsBadge === 'function' ? sfpNewsBadge(symbol) : ''}</div><small>${safe(s.sector || 'Sector unavailable')}</small></td><td class="sfpm-num">${money(s.ltp)}</td><td class="sfpm-num">${volume}</td><td class="sfpm-num sfpm-dual-change">${pct>0?'+':''}${pct.toFixed(2)}%</td></tr>`;
+          return `<tr><td><div class="sfpm-dual-stock">${sfpStar(symbol)}<a class="stock-link" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener noreferrer">${safe(symbol)}</a>${typeof sfpNewsBadge === 'function' ? sfpNewsBadge(symbol) : ''}</div><small>${safe(s.sector || 'Sector unavailable')}</small></td><td class="sfpm-num">${money(s.ltp)}</td><td class="sfpm-num">${volume}</td><td class="sfpm-num sfpm-dual-change">${pct>0?'+':''}${pct.toFixed(2)}%</td></tr>`;
         }).join('') : `<tr><td colspan="4" class="sfpm-empty">No ${direction === 'up' ? 'rising' : 'falling'} stocks in current feed</td></tr>`;
         const count = document.getElementById(direction === 'up' ? 'sfpm-up-count' : 'sfpm-down-count');
         if (count) count.textContent = list.length + ' stocks';
@@ -1896,7 +1922,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         const action=msEsc('msToggle('+JSON.stringify(r.symbol)+')');
         const fields=[['LTP (₹)',fmt(r.live)],['Sector',r.sector],['Sustained duration',r.minutes+' min'],['VWAP (₹)',fmt(r.vwap)],['Structure (₹)',fmt(r.structure)],['5m volume ratio',r.volumeRatio==null?'—':fmt(r.volumeRatio)+'×'],['OI context',r.oi],['Sector relative',r.relativeSector==null?'—':fmt(r.relativeSector)+' pp'],['Last closed bar',r.barTime],['Context',r.context||'No context warning'],['Momentum',r.warning||'Monitoring']];
         const weakening=r.warning==='Weakening'||/weakening/i.test(r.context||'');
-        return `<tr><td><a class="stock-link" target="_blank" rel="noopener" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(r.symbol)}">${msEsc(r.symbol)}</a><button type="button" class="ms-expand" aria-expanded="${open}" onclick="${action}">${open?'− Hide details':'+ Details'}</button></td><td class="${color}">${msEsc(r.direction)}</td><td class="${color}"><b>${msEsc(r.score)}/100</b></td><td><span class="badge ${r.priority?'badge-green':'badge-yellow'}">${r.priority?'Strong':'Watch'}</span>${weakening?'<small style="display:block;color:var(--primary);margin-top:4px">Weakening</small>':''}</td></tr>${open?`<tr class="ms-detail-row"><td colspan="4"><div class="ms-detail-grid">${fields.map(([k,v])=>`<div><small>${msEsc(k)}</small><strong>${msEsc(v??'—')}</strong></div>`).join('')}</div>${scores.length>1?`<svg viewBox="0 0 100 36" width="100" height="36" class="${color}"><polyline points="${points}" stroke="currentColor" stroke-width="2" fill="none"/></svg>`:''}</td></tr>`:''}`;
+        return `<tr><td>${sfpStar(r.symbol)}<a class="stock-link" target="_blank" rel="noopener" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(r.symbol)}">${msEsc(r.symbol)}</a><button type="button" class="ms-expand" aria-expanded="${open}" onclick="${action}">${open?'− Hide details':'+ Details'}</button></td><td class="${color}">${msEsc(r.direction)}</td><td class="${color}"><b>${msEsc(r.score)}/100</b></td><td><span class="badge ${r.priority?'badge-green':'badge-yellow'}">${r.priority?'Strong':'Watch'}</span>${weakening?'<small style="display:block;color:var(--primary);margin-top:4px">Weakening</small>':''}</td></tr>${open?`<tr class="ms-detail-row"><td colspan="4"><div class="ms-detail-grid">${fields.map(([k,v])=>`<div><small>${msEsc(k)}</small><strong>${msEsc(v??'—')}</strong></div>`).join('')}</div>${scores.length>1?`<svg viewBox="0 0 100 36" width="100" height="36" class="${color}"><polyline points="${points}" stroke="currentColor" stroke-width="2" fill="none"/></svg>`:''}</td></tr>`:''}`;
       };
       const fill=(id,list,msg)=>document.getElementById(id).innerHTML=list.map(renderRow).join('')||`<tr><td colspan="4" class="ms-empty">${msg}</td></tr>`;
       fill('ms-bullish',strong.filter(r=>r.direction==='Bullish'),'No matching priority bullish stocks');
@@ -2042,11 +2068,11 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           const arrow = pct >= 0 ? '▲' : '▼';
 
           return `
-            <a href="https://in.tradingview.com/chart/?symbol=NSE%3A${s.symbol}" target="_blank" class="treemap-tile ${tileTone}" style="flex: 1 1 110px;">
+            <div class="sfp-star-tile">${sfpStar(s.symbol)}<a href="https://in.tradingview.com/chart/?symbol=NSE%3A${s.symbol}" target="_blank" class="treemap-tile ${tileTone}">
               ${createStockLogoMarkup(s.symbol)}
               <div class="tile-name">${s.symbol}</div>
               <div class="tile-change">${arrow} ${pct > 0 ? '+' : ''}${pct}%</div>
-            </a>
+            </a></div>
           `;
         }).join('') || `<div style="color: var(--muted); padding: 1rem;">No stocks found.</div>`;
       } else {
@@ -2341,7 +2367,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
 
       tbody.innerHTML = filteredZones.map(z => `
         <tr>
-          <td><a href="https://in.tradingview.com/chart/?symbol=NSE%3A${z.symbol}" target="_blank" class="stock-link">${z.symbol}</a>${sfpNewsBadge(z.symbol)}<div style="font-size:0.65rem; color:var(--muted);">${z.sector || ''}</div></td>
+          <td>${sfpStar(z.symbol)}<a href="https://in.tradingview.com/chart/?symbol=NSE%3A${z.symbol}" target="_blank" class="stock-link">${z.symbol}</a>${sfpNewsBadge(z.symbol)}<div style="font-size:0.65rem; color:var(--muted);">${z.sector || ''}</div></td>
           <td><span class="${z.bias === 'DEMAND' ? 'badge-demand' : 'badge-supply'} badge">${z.bias}</span></td>
           <td style="font-weight:700;">${z.pattern}</td>
           <td>₹${priceFor(z).toFixed(2)}<div style="font-size:.65rem">${Number.isFinite(cmpDistance(z)) ? cmpDistance(z).toFixed(2)+'% away' : 'Outside valid side'}</div></td>
@@ -2829,9 +2855,25 @@ function historyRender(){const f=document.getElementById('history-filter').value
 <button id="sfp-help-launch" type="button" aria-expanded="false" aria-controls="sfp-help">✦ <span>Support</span></button><section id="sfp-help" hidden aria-label="Stockfinderpro support"><header><div class="help-avatar" aria-hidden="true">✦</div><div class="help-title"><strong>stockfinder<span style="color:var(--primary)">pro</span> Support</strong><small>● Knowledge assistant</small></div><button id="sfp-help-new" type="button" title="New chat" aria-label="New chat">＋</button><button id="sfp-help-close" type="button" title="Close" aria-label="Close support">✕</button></header><div id="sfp-help-log" role="log" aria-live="polite"></div><div id="sfp-help-quick"><button type="button">How do D&S zones work?</button><button type="button">Why is data delayed?</button><button type="button">How does Pullback work?</button><button type="button">How to manage subscription?</button></div><form id="sfp-help-form"><input id="sfp-help-input" maxlength="400" aria-label="Ask support" placeholder="Ask about the screener…" required autocomplete="off"><button type="submit">Send</button></form><small id="sfp-help-mode">Knowledge-based support · No buy/sell calls</small></section><script>(function(){
 const launch=document.getElementById('sfp-help-launch'), panel=document.getElementById('sfp-help'), log=document.getElementById('sfp-help-log'), input=document.getElementById('sfp-help-input'), form=document.getElementById('sfp-help-form'), quick=document.getElementById('sfp-help-quick'), reset=document.getElementById('sfp-help-new');let busy=false;
 function welcome(){log.replaceChildren();const w=document.createElement('div');w.className='help-welcome';w.innerHTML='<div class="help-avatar">✦</div><h2>How can we help?</h2><p>Ask about scanner features, indicator meanings, account issues or data loading. Choose a topic below or type your own question.</p>';log.appendChild(w);quick.hidden=false;}welcome();
-function toggle(open){panel.hidden=!open;launch.setAttribute('aria-expanded',String(open));if(open){log.scrollTop=log.scrollHeight;if(matchMedia('(min-width:701px)').matches)input.focus();}else launch.focus();}launch.onclick=()=>toggle(panel.hidden);document.getElementById('sfp-help-close').onclick=()=>toggle(false);reset.onclick=()=>{if(!busy){welcome();input.value='';}};panel.addEventListener('keydown',e=>{if(e.key==='Escape')toggle(false)});
+const mobileLaunch=document.getElementById('bnav-help');let idleTimer;
+function armIdle(){clearTimeout(idleTimer);if(panel.hidden||busy)return;idleTimer=setTimeout(()=>{if(!busy&&!panel.hidden)toggle(false,false);},60000);}
+function toggle(open,restoreFocus=true){panel.hidden=!open;launch.setAttribute('aria-expanded',String(open));mobileLaunch?.setAttribute('aria-expanded',String(open));clearTimeout(idleTimer);if(open){log.scrollTop=log.scrollHeight;if(matchMedia('(min-width:701px)').matches)input.focus();armIdle();}else if(restoreFocus){(matchMedia('(max-width:1024px)').matches&&mobileLaunch?mobileLaunch:launch).focus();}}
+mobileLaunch?.addEventListener('click',()=>toggle(panel.hidden));
+for(const type of ['pointerdown','keydown','input','wheel','touchstart','scroll'])panel.addEventListener(type,armIdle,{capture:true,passive:true});
+launch.onclick=()=>toggle(panel.hidden);document.getElementById('sfp-help-close').onclick=()=>toggle(false);reset.onclick=()=>{if(!busy){welcome();input.value='';}};panel.addEventListener('keydown',e=>{if(e.key==='Escape')toggle(false)});
 function msg(t,mine){const p=document.createElement('p');p.textContent=t;if(mine)p.className='mine';log.appendChild(p);while(log.children.length>40)log.firstChild.remove();log.scrollTop=log.scrollHeight;}
-async function ask(q){q=q.trim();if(!q||busy)return;busy=true;input.value='';quick.hidden=true;msg(q,true);const send=form.querySelector('button');send.disabled=true;reset.disabled=true;send.textContent='…';const typing=document.createElement('p');typing.className='help-typing';typing.innerHTML='<i></i><i></i><i></i><span>Preparing your answer…</span>';log.appendChild(typing);log.scrollTop=log.scrollHeight;const minimum=new Promise(resolve=>setTimeout(resolve,2400));let answer;try{const r=await fetch('/api/support-chat',{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Support':'1'},body:JSON.stringify({question:q}),signal:AbortSignal.timeout(20000)});if(!r.ok){if(r.status===429)answer='Too many questions in a short time. Please try again in a minute.';else if(r.status===401)answer='Your session expired. Please sign in again.';else throw Error();}else{const d=await r.json();answer=d.answer;}}catch(e){answer='Support is unavailable. Please retry or email stockfinderpro2026@gmail.com.';}finally{await minimum;typing.remove();msg(answer||'No answer received. Please try again.');busy=false;send.disabled=false;reset.disabled=false;send.textContent='Send';}}
+async function ask(q){q=q.trim();if(!q||busy)return;busy=true;clearTimeout(idleTimer);input.value='';quick.hidden=true;msg(q,true);const send=form.querySelector('button');send.disabled=true;reset.disabled=true;send.textContent='…';const typing=document.createElement('p');typing.className='help-typing';typing.innerHTML='<i></i><i></i><i></i><span>Preparing your answer…</span>';log.appendChild(typing);log.scrollTop=log.scrollHeight;const minimum=new Promise(resolve=>setTimeout(resolve,2400));let answer;try{const r=await fetch('/api/support-chat',{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Support':'1'},body:JSON.stringify({question:q}),signal:AbortSignal.timeout(20000)});if(!r.ok){if(r.status===429)answer='Too many questions in a short time. Please try again in a minute.';else if(r.status===401)answer='Your session expired. Please sign in again.';else throw Error();}else{const d=await r.json();answer=d.answer;}}catch(e){answer='Support is unavailable. Please retry or email stockfinderpro2026@gmail.com.';}finally{await minimum;typing.remove();msg(answer||'No answer received. Please try again.');busy=false;send.disabled=false;reset.disabled=false;send.textContent='Send';armIdle();}}
 form.addEventListener('submit',e=>{e.preventDefault();ask(input.value)});quick.querySelectorAll('button').forEach(b=>b.onclick=()=>ask(b.textContent));
 document.addEventListener('click',function(e){const a=e.target.closest('a[href="/logout"]');if(!a||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;e.preventDefault();if(window.sfpLeaving)return;window.sfpLeaving=true;a.setAttribute('aria-busy','true');a.textContent='Signing out…';if(typeof stopIntervals==='function')stopIntervals();window.location.replace(a.href);},true);
-})();</script></body></html>
+})();</script><style>
+.sfp-inline-star{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:28px;height:28px;flex:0 0 28px;margin:0 4px 0 0;padding:0;color:var(--muted);line-height:1;font-size:20px;touch-action:manipulation}
+.sfp-inline-star:hover,.sfp-inline-star:focus-visible{color:var(--primary);outline-offset:2px}
+.sfp-inline-star.starred{color:var(--primary)}
+.sfp-star-tile{position:relative;flex:1 1 110px;min-width:0;display:flex}
+.sfp-star-tile>.treemap-tile{width:100%;padding-top:26px}
+.sfp-star-tile>.sfp-inline-star{position:absolute;right:3px;top:2px;z-index:12;color:#fff;background:#0006;border-radius:6px;margin:0}
+.sfp-star-tile>.sfp-inline-star.starred{color:#f39c12}
+#sfp-help[hidden]{display:none!important}
+@media(max-width:1024px){#sfp-help-launch{display:none!important}#bnav-help{color:var(--primary)}}
+@media(max-width:700px){.sfp-inline-star{width:36px;height:36px;flex-basis:36px}#sfp-help{z-index:5000!important}.bottom-nav .bnav-btn{min-width:0;font-size:10px}.sfp-star-tile>.treemap-tile{padding-top:40px}}
+</style></body></html>

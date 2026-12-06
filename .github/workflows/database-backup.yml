@@ -1,0 +1,67 @@
+name: StockFinderPro Database Backup
+
+on:
+  schedule:
+    - cron: '30 17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stockfinderpro-database-backup
+  cancel-in-progress: false
+
+jobs:
+  database-backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    container:
+      image: postgres:18
+
+    env:
+      NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+      AIVEN_DATABASE_URL: ${{ secrets.AIVEN_DATABASE_URL }}
+      PGCONNECT_TIMEOUT: 30
+
+    steps:
+      - name: Check database connections
+        run: |
+          psql "$NEON_DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT 1;"
+          psql "$AIVEN_DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT 1;"
+
+      - name: Backup Neon database
+        run: |
+          pg_dump "$NEON_DATABASE_URL" \
+            --format=custom \
+            --no-owner \
+            --no-privileges \
+            --file=backup.dump
+
+          test -s backup.dump
+          pg_restore --list backup.dump > /dev/null
+
+      - name: Restore backup to Aiven
+        run: |
+          pg_restore \
+            --dbname="$AIVEN_DATABASE_URL" \
+            --clean \
+            --if-exists \
+            --no-owner \
+            --no-privileges \
+            --single-transaction \
+            --exit-on-error \
+            backup.dump
+
+      - name: Verify backup
+        run: |
+          psql "$AIVEN_DATABASE_URL" \
+            -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';"
+
+          echo "StockFinderPro database backup completed."
+
+      - name: Cleanup
+        if: always()
+        run: rm -f backup.dump

@@ -73,6 +73,67 @@ class User(db.Model):
     otp_expiry = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+class SignupProfile(db.Model):
+    __tablename__ = 'signup_profile'
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    full_name = db.Column(db.String(100), nullable=False)
+    mobile = db.Column(db.String(13), nullable=False, default='')
+    terms_version = db.Column(db.String(32), nullable=False)
+    accepted_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class PendingCheckout(db.Model):
+    __tablename__ = 'pending_checkout'
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    plan = db.Column(db.String(20), nullable=False)
+
+
+def remember_checkout(user, plan):
+    if plan in PLAN_DETAILS:
+        db.session.merge(PendingCheckout(user_id=user.id, plan=plan))
+        db.session.commit()
+
+
+def resume_account(user, chosen_plan=None):
+    if is_admin(user):
+        return redirect(url_for('admin_console'))
+    if active_subscription(user):
+        return redirect(url_for('terminal_app'))
+    if access_setting('payments'):
+        pending = db.session.get(PendingCheckout, user.id)
+        old = Payment.query.filter_by(user_id=user.id, status='created').order_by(Payment.id.desc()).first()
+        plan = chosen_plan or (pending.plan if pending else None) or (old.plan if old and not Subscription.query.filter_by(user_id=user.id).first() else None)
+        if plan in PLAN_DETAILS:
+            remember_checkout(user, plan)
+            return redirect(url_for('checkout', plan=plan))
+    return redirect(url_for('subscription_details'))
+
+
+class SignupEmailOTP(db.Model):
+    __tablename__ = 'signup_email_otp'
+    email = db.Column(db.String(120), primary_key=True)
+    digest = db.Column(db.String(64), nullable=False)
+    browser_token = db.Column(db.String(64), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    sent_at = db.Column(db.DateTime, nullable=False)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+
+class PendingSignup(db.Model):
+    __tablename__ = 'pending_signup'
+    email = db.Column(db.String(120), primary_key=True)
+    browser_token = db.Column(db.String(64), nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    full_name = db.Column(db.String(100), nullable=False)
+    mobile = db.Column(db.String(13), nullable=False, default='')
+    plan = db.Column(db.String(20), nullable=False, default='')
+    accepted_at = db.Column(db.DateTime, nullable=False)
+
+class SignupOTPRate(db.Model):
+    __tablename__ = 'signup_otp_rate'
+    key = db.Column(db.String(64), primary_key=True)
+    started_at = db.Column(db.DateTime, nullable=False)
+    count = db.Column(db.Integer, nullable=False, default=0)
+
 class DeviceLogin(db.Model):
     __tablename__ = 'device_login'
     id = db.Column(db.Integer, primary_key=True)
@@ -443,18 +504,6 @@ def journal_api():
         app.logger.exception('Trading journal write failed')
         return jsonify(message='Unable to save trade to database. Check server logs.'),500
 
-
-# Reviewer accounts are deliberately separate from normal users and subscriptions.
-class PartnerDemoAccount(db.Model):
-    __tablename__ = 'partner_demo_account'
-    id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(120), unique=True, nullable=False)
-    password_hash = db.Column(db.String(255), nullable=False)
-    enabled = db.Column(db.Boolean, nullable=False, default=True)
-    expires_at = db.Column(db.DateTime, nullable=False)
-    session_version = db.Column(db.String(64), nullable=False)
-    last_login = db.Column(db.DateTime, nullable=True)
-    login_count = db.Column(db.Integer, nullable=False, default=0)
 
 # Explicit Application Context with Guaranteed Table Creation
 with app.app_context():
@@ -2013,9 +2062,9 @@ def fetch_historical_candles(instrument_key, interval):
 # ================= DOMAIN-FREE GMAIL SMTP OTP DELIVERY =================
 from email.utils import formataddr
 
-def send_otp_email(to_email, otp_code):
-    key = os.getenv('RESEND_API_KEY', 're_MZVZUJCx_13DHGNSZqTtdTjUzbp2xkyw1').strip()
-    sender = os.getenv('RESEND_FROM_EMAIL', 'support@stockfinderpro.in>').strip()
+def send_otp_email(to_email, otp_code, purpose="reset"):
+    key = os.getenv('RESEND_API_KEY', '').strip()
+    sender = os.getenv('RESEND_FROM_EMAIL', 'support@stockfinderpro.in').strip()
     # Normalize legacy malformed sender configuration without changing the stored value.
     if '<' not in sender: sender = sender.rstrip('>').strip()
     if not key or not sender:
@@ -2024,10 +2073,10 @@ def send_otp_email(to_email, otp_code):
     try:
         response = requests.post('https://api.resend.com/emails',
             headers={'Authorization': 'Bearer ' + key},
-            json={'from': sender, 'to': [to_email], 'subject': 'Password Reset OTP - StockFinder Pro',
-                  'text': f'Your StockFinder Pro password reset code is {otp_code}. Valid for 10 minutes. If you did not request this, ignore this email.'}, timeout=15)
+            json={'from': sender, 'to': [to_email], 'subject': ('Verify your email - StockFinderPro' if purpose == 'signup' else 'Password Reset OTP - StockFinder Pro'),
+                  'text': (f'Your StockFinderPro signup verification code is {otp_code}. Valid for 5 minutes. Do not share this code.' if purpose == 'signup' else f'Your StockFinder Pro password reset code is {otp_code}. Valid for 10 minutes. If you did not request this, ignore this email.')}, timeout=15)
         if response.ok and response.json().get('id'):
-            app.logger.info('Password reset OTP accepted by Resend')
+            app.logger.info('OTP accepted by Resend (%s)', purpose)
             return True
         app.logger.error('Resend OTP request failed: HTTP %s (%s)', response.status_code, {401:'check API key',403:'check verified sending domain and permissions',422:'check sender/recipient format',429:'rate limited'}.get(response.status_code,'provider error'))
     except (requests.RequestException, ValueError) as exc:
@@ -2035,7 +2084,7 @@ def send_otp_email(to_email, otp_code):
     return False
 
 # ================= HTML TEMPLATES WITH STANDARD FORM POST =================
-LANDING_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="StockFinder Pro — intraday equity screening and demand & supply zone discovery for swing traders."><title>StockFinder Pro | Intraday & Swing Trading Screener</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"><style>\n:root{--bg:#070b10;--surface:#101923;--surface2:#151f2b;--line:#263341;--white:#f6f8fb;--muted:#a2b1c0;--gold:#ffab22;--green:#31d998;--red:#ff6479}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--white);font-family:\'Plus Jakarta Sans\',sans-serif}a{text-decoration:none;color:inherit}.wrap{max-width:1200px;width:calc(100% - 42px);margin:auto}header{position:sticky;top:0;z-index:20;background:#080e15ed;backdrop-filter:blur(18px);border-bottom:1px solid #263341}.top{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:20px}.brand{font-size:22px;font-weight:800;letter-spacing:-1px;white-space:nowrap}.brand em{color:var(--gold);font-style:normal}.brand .mark{color:var(--gold);margin-right:9px}nav{display:flex;align-items:center;gap:24px;font-size:13px;font-weight:700}nav a:hover{color:var(--gold)}.btn{display:inline-flex;justify-content:center;align-items:center;min-height:46px;padding:13px 21px;border-radius:10px;border:1px solid #41505e;font-weight:800;font-size:13px;background:#17232e;transition:transform .2s,border-color .2s}.btn:hover{transform:translateY(-2px);border-color:var(--gold)}.btn.gold{background:linear-gradient(135deg,#ffc04e,#ff9810);border-color:#ffae29;color:#10131a}.hero{background:radial-gradient(ellipse at 70% 0%,#59330d44,transparent 45%),#070b10;padding:44px 0 60px}.eyebrow,.kicker{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase}.hero h1{font-size:clamp(36px,4.9vw,66px);line-height:1.12;letter-spacing:-2px;margin:14px 0 18px;max-width:850px}.hero h1 span{color:var(--gold)}.lead{font-size:16px;line-height:1.8;color:var(--muted);max-width:770px;margin:0 0 24px}.actions{display:flex;flex-wrap:wrap;gap:12px}.hero-image{position:relative;margin-top:30px;border-radius:20px;overflow:hidden;border:1px solid #5d4628;box-shadow:0 26px 90px #0009}.hero-image img{display:block;width:100%;height:auto}.image-caption{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(transparent,#03080de8);padding:30px 18px 12px;text-align:right;color:#b3c0cb;font-size:11px}.pill-row{display:flex;flex-wrap:wrap;gap:9px;margin-top:22px}.pill{font-size:12px;font-weight:700;border:1px solid #364453;border-radius:30px;background:#101a24;padding:9px 13px;color:#cbd5df}section{padding:75px 0;border-top:1px solid #1e2a36}h2{font-size:clamp(29px,3.7vw,44px);letter-spacing:-1.3px;margin:12px 0}.desc{max-width:760px;color:var(--muted);line-height:1.85;font-size:14px}.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:30px}.feature-panel{border:1px solid #334150;border-radius:18px;background:linear-gradient(145deg,#162331,#0d151e);padding:30px}.feature-panel.green{border-top:3px solid var(--green)}.feature-panel.goldline{border-top:3px solid var(--gold)}.feature-panel h3{font-size:25px;letter-spacing:-.7px;margin:14px 0}.feature-panel p{font-size:14px;line-height:1.8;color:var(--muted)}.feature-panel ul{padding-left:20px;color:#d5dce4;line-height:2.2;font-size:13px}.feature-panel .symbol{font-size:30px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin-top:28px}.card,.plan,.faq-item{background:#111c27;border:1px solid #2a3948;border-radius:15px;padding:24px}.card strong{font-size:16px}.card .ico{font-size:27px;color:var(--gold);display:block;margin-bottom:14px}.card p,.faq-item p{font-size:13px;color:var(--muted);line-height:1.8}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:26px}.step{border-left:3px solid var(--gold);padding:20px;background:#111c27;border-radius:0 12px 12px 0}.step b{color:var(--gold)}.step p{font-size:13px;color:var(--muted);line-height:1.8}.plans{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-top:30px}.plan{display:flex;flex-direction:column;gap:13px}.plan.popular{border:2px solid var(--gold);background:linear-gradient(160deg,#302315,#111c27 55%)}.plan h3{margin:0;font-size:16px}.amount{font-size:31px;font-weight:800}.plan small{color:var(--muted)}.plan ul{padding-left:18px;font-size:12px;color:#d2dbe5;line-height:2.1}.plan .btn{margin-top:auto}.tag{color:var(--gold);font-size:11px;font-weight:800}.faq{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:28px}.faq-item h3{font-size:14px;margin:0 0 10px}.contact{display:grid;grid-template-columns:1fr 1fr;gap:25px;align-items:center}.contact-panel{border:1px solid #364653;border-radius:16px;background:#13212c;padding:25px}.contact-panel p{color:var(--muted);line-height:1.8}.contact-panel a{color:var(--gold);font-weight:800}.disclaimer{font-size:12px;line-height:1.8;color:var(--muted)}footer{padding:28px 0;border-top:1px solid var(--line);color:var(--muted);font-size:12px}.foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:18px}.footlinks{display:flex;gap:15px;flex-wrap:wrap}@media(max-width:1000px){.plans{grid-template-columns:repeat(2,1fr)}}@media(max-width:700px){.wrap{width:calc(100% - 28px)}.top{min-height:70px;flex-wrap:wrap;padding:12px 0}.brand{font-size:18px}nav{gap:10px;flex-wrap:wrap}nav .hide-mobile{display:none}.hero{padding:36px 0 48px}.hero h1{letter-spacing:-1px}.hero-image{margin-top:23px}.split,.cards,.steps,.plans,.faq,.contact{grid-template-columns:1fr}section{padding:53px 0}.feature-panel{padding:22px}}\n</style></head><body><header><div class="wrap top"><a class="brand" href="/"><span class="mark">⌕</span>StockFinder<em>Pro</em></a><nav><a class="hide-mobile" href="#features">Features</a><a href="#pricing">Plans</a><a class="hide-mobile" href="#faq">FAQs</a><a href="/login">Login</a><a class="btn gold" href="/signup">Get Started</a></nav></div></header><main><div class="hero"><div class="wrap"><div class="eyebrow">Professional Indian equity screening platform</div><h1>Discover intraday setups.<br><span>Map swing trading zones.</span></h1><p class="lead">From fast-moving intraday opportunities to higher-timeframe demand and supply zones, StockFinder Pro brings your stock screening workflow into one powerful, organized terminal. Scan, shortlist and verify setups with clarity.</p><div class="actions"><a class="btn gold" href="#pricing">Explore Subscription Plans →</a><a class="btn" href="/login">Already a member? Login</a></div><div class="pill-row"><span class="pill">⚡ Intraday price action</span><span class="pill">▤ Demand &amp; Supply Zones</span><span class="pill">◉ Fresh &amp; Tested Zones</span><span class="pill">↗ EMA 9/20 Screening</span><span class="pill">▦ Multiple Timeframes</span></div><div class="hero-image"><img src="/landing-hero.png" alt="Illustrative StockFinder Pro trading platform showing intraday charts and swing demand and supply zones"><div class="image-caption">Concept illustration · Not a live platform screenshot or trading signal</div></div></div></div><section id="features"><div class="wrap"><div class="kicker">Built around your trading style</div><h2>Intraday speed. Swing trading structure.</h2><p class="desc">Two complementary workflows in one terminal. Discover potential candidates quickly, then validate them using your own chart and risk analysis.</p><div class="split"><article class="feature-panel goldline"><div class="symbol">⚡</div><div class="kicker">For active day traders</div><h3>Intraday Stock Screener</h3><p>Identify stocks worth watching during the trading session using price-action and trend filters.</p><ul><li>Open = High and Open = Low screening</li><li>9/20 EMA trend and crossover analysis</li><li>Breakout, pullback and momentum candidates</li><li>F&amp;O and supported equity universes</li><li>Sector strength and market movers</li></ul></article><article class="feature-panel green"><div class="symbol">▤</div><div class="kicker">For structured swing traders</div><h3>Demand &amp; Supply Zone Screener</h3><p>Shortlist potential higher-timeframe zones and review price reaction around meaningful areas.</p><ul><li>RBR, DBR, RBD and DBD structures</li><li>Fresh and previously tested zone filters</li><li>Daily, weekly, monthly, quarterly and half-yearly views</li><li>Zone boundaries and indicative risk levels</li><li>Structured zones with up to two base candles</li></ul></article></div></div></section><section><div class="wrap"><div class="kicker">Why StockFinder Pro</div><h2>Less searching. More focused chart review.</h2><div class="cards"><article class="card"><span class="ico">⌕</span><strong>Smart Stock Discovery</strong><p>Bring relevant stocks into a single shortlist instead of manually opening dozens of charts.</p></article><article class="card"><span class="ico">▱</span><strong>Zone Status Filters</strong><p>Separate fresh zone candidates from zones that have already been tested.</p></article><article class="card"><span class="ico">◷</span><strong>Multiple Timeframes</strong><p>Compare intraday conditions with higher-timeframe swing trading structures.</p></article><article class="card"><span class="ico">↗</span><strong>Trend &amp; Momentum</strong><p>Combine EMA analysis and price action for an organized intraday workflow.</p></article><article class="card"><span class="ico">▦</span><strong>Sector Overview</strong><p>Monitor strength and weakness across supported market sectors and stock universes.</p></article><article class="card"><span class="ico">◈</span><strong>Professional Terminal</strong><p>Clean, responsive layouts designed for desktop and mobile market review.</p></article></div></div></section><section><div class="wrap"><div class="kicker">Getting started</div><h2>Three steps to a focused workflow.</h2><div class="steps"><div class="step"><b>01 · Create your account</b><p>Sign up once, select a plan and complete secure payment verification.</p></div><div class="step"><b>02 · Choose your screener</b><p>Explore intraday setups or swing demand and supply zones with your preferred filters.</p></div><div class="step"><b>03 · Validate before trading</b><p>Review chart structure, liquidity, stop-loss and risk independently before placing a trade.</p></div></div></div></section><section id="pricing"><div class="wrap"><div class="kicker">Membership</div><h2>Choose your StockFinder Pro access.</h2><p class="desc">All plans provide access to supported intraday and demand &amp; supply screening features for the selected period. Payments are processed through Razorpay.</p><div class="plans"><article class="plan"><h3>Monthly</h3><div class="amount">₹999</div><small>1 month</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=monthly">Choose Monthly</a></article><article class="plan"><h3>Quarterly</h3><div class="amount">₹1,499</div><small>3 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=quarterly">Choose Quarterly</a></article><article class="plan"><h3>Half-Yearly</h3><div class="amount">₹2,999</div><small>6 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=halfyearly">Choose Half-Yearly</a></article><article class="plan popular"><div class="tag">BEST VALUE · SAVE 58%</div><h3>Yearly</h3><div class="amount">₹4,999</div><small>12 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn gold" href="/checkout?plan=yearly">Choose Yearly</a></article></div><p class="disclaimer">Access is activated only after verified payment. Existing members with an active subscription can log in without paying again. Displayed prices match the current application configuration.</p></div></section><section id="faq"><div class="wrap"><div class="kicker">FAQs</div><h2>Know before you subscribe.</h2><div class="faq"><article class="faq-item"><h3>Is this an automated trading or brokerage service?</h3><p>No. StockFinder Pro is an analytical screening tool, not a broker or automated order execution platform.</p></article><article class="faq-item"><h3>Are the setups guaranteed to be profitable?</h3><p>No. Results may be delayed or incomplete and do not guarantee outcomes. Always independently verify signals and manage risk.</p></article><article class="faq-item"><h3>Do I need to pay each time I log in?</h3><p>No. A verified active membership remains valid until its expiry date. Payment is needed when a subscription is not active.</p></article><article class="faq-item"><h3>Can I use the screener on PC and mobile?</h3><p>The interface supports both. Sign in separately on each device using your registered account.</p></article></div></div></section><section id="contact"><div class="wrap contact"><div><div class="kicker">Support</div><h2>Need help getting started?</h2><p class="desc">For login, payment or membership questions, contact support with your registered email and a brief description. Never share passwords or OTPs.</p></div><div class="contact-panel"><h3>StockFinder Pro Support</h3>{% if support_email %}<p>Email our support team:</p><a href="mailto:{{ support_email }}?subject=StockFinder%20Pro%20Support">{{ support_email }}</a>{% else %}<p>Support email will appear here once the platform owner configures <code>SUPPORT_EMAIL</code>.</p>{% endif %}</div></div></section></main><footer><div class="wrap foot"><span>© <span id="year"></span> StockFinder Pro. All rights reserved.</span><div class="footlinks"><a href="#features">Features</a><a href="#pricing">Plans</a><a href="#faq">FAQs</a><a href="/login">Login</a></div><div class="disclaimer">For analytical and educational use only. Not investment advice. Trading involves risk.</div></div></footer><script>document.getElementById(\'year\').textContent=new Date().getFullYear()</script></body></html>'
+LANDING_PAGE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="StockFinder Pro — intraday equity screening and demand & supply zone discovery for swing traders."><title>StockFinder Pro | Intraday & Swing Trading Screener</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"><style>\n:root{--bg:#070b10;--surface:#101923;--surface2:#151f2b;--line:#263341;--white:#f6f8fb;--muted:#a2b1c0;--gold:#ffab22;--green:#31d998;--red:#ff6479}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--white);font-family:\'Plus Jakarta Sans\',sans-serif}a{text-decoration:none;color:inherit}.wrap{max-width:1200px;width:calc(100% - 42px);margin:auto}header{position:sticky;top:0;z-index:20;background:#080e15ed;backdrop-filter:blur(18px);border-bottom:1px solid #263341}.top{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:20px}.brand{font-size:22px;font-weight:800;letter-spacing:-1px;white-space:nowrap}.brand em{color:var(--gold);font-style:normal}.brand .mark{color:var(--gold);margin-right:9px}nav{display:flex;align-items:center;gap:24px;font-size:13px;font-weight:700}nav a:hover{color:var(--gold)}.btn{display:inline-flex;justify-content:center;align-items:center;min-height:46px;padding:13px 21px;border-radius:10px;border:1px solid #41505e;font-weight:800;font-size:13px;background:#17232e;transition:transform .2s,border-color .2s}.btn:hover{transform:translateY(-2px);border-color:var(--gold)}.btn.gold{background:linear-gradient(135deg,#ffc04e,#ff9810);border-color:#ffae29;color:#10131a}.hero{background:radial-gradient(ellipse at 70% 0%,#59330d44,transparent 45%),#070b10;padding:44px 0 60px}.eyebrow,.kicker{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase}.hero h1{font-size:clamp(36px,4.9vw,66px);line-height:1.12;letter-spacing:-2px;margin:14px 0 18px;max-width:850px}.hero h1 span{color:var(--gold)}.lead{font-size:16px;line-height:1.8;color:var(--muted);max-width:770px;margin:0 0 24px}.actions{display:flex;flex-wrap:wrap;gap:12px}.hero-image{position:relative;margin-top:30px;border-radius:20px;overflow:hidden;border:1px solid #5d4628;box-shadow:0 26px 90px #0009}.hero-image img{display:block;width:100%;height:auto}.image-caption{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(transparent,#03080de8);padding:30px 18px 12px;text-align:right;color:#b3c0cb;font-size:11px}.pill-row{display:flex;flex-wrap:wrap;gap:9px;margin-top:22px}.pill{font-size:12px;font-weight:700;border:1px solid #364453;border-radius:30px;background:#101a24;padding:9px 13px;color:#cbd5df}section{padding:75px 0;border-top:1px solid #1e2a36}h2{font-size:clamp(29px,3.7vw,44px);letter-spacing:-1.3px;margin:12px 0}.desc{max-width:760px;color:var(--muted);line-height:1.85;font-size:14px}.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:30px}.feature-panel{border:1px solid #334150;border-radius:18px;background:linear-gradient(145deg,#162331,#0d151e);padding:30px}.feature-panel.green{border-top:3px solid var(--green)}.feature-panel.goldline{border-top:3px solid var(--gold)}.feature-panel h3{font-size:25px;letter-spacing:-.7px;margin:14px 0}.feature-panel p{font-size:14px;line-height:1.8;color:var(--muted)}.feature-panel ul{padding-left:20px;color:#d5dce4;line-height:2.2;font-size:13px}.feature-panel .symbol{font-size:30px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin-top:28px}.card,.plan,.faq-item{background:#111c27;border:1px solid #2a3948;border-radius:15px;padding:24px}.card strong{font-size:16px}.card .ico{font-size:27px;color:var(--gold);display:block;margin-bottom:14px}.card p,.faq-item p{font-size:13px;color:var(--muted);line-height:1.8}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:26px}.step{border-left:3px solid var(--gold);padding:20px;background:#111c27;border-radius:0 12px 12px 0}.step b{color:var(--gold)}.step p{font-size:13px;color:var(--muted);line-height:1.8}.plans{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-top:30px}.plan{display:flex;flex-direction:column;gap:13px}.plan.popular{border:2px solid var(--gold);background:linear-gradient(160deg,#302315,#111c27 55%)}.plan h3{margin:0;font-size:16px}.amount{font-size:31px;font-weight:800}.plan small{color:var(--muted)}.plan ul{padding-left:18px;font-size:12px;color:#d2dbe5;line-height:2.1}.plan .btn{margin-top:auto}.tag{color:var(--gold);font-size:11px;font-weight:800}.faq{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:28px}.faq-item h3{font-size:14px;margin:0 0 10px}.contact{display:grid;grid-template-columns:1fr 1fr;gap:25px;align-items:center}.contact-panel{border:1px solid #364653;border-radius:16px;background:#13212c;padding:25px}.contact-panel p{color:var(--muted);line-height:1.8}.contact-panel a{color:var(--gold);font-weight:800}.disclaimer{font-size:12px;line-height:1.8;color:var(--muted)}footer{padding:28px 0;border-top:1px solid var(--line);color:var(--muted);font-size:12px}.foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:18px}.footlinks{display:flex;gap:15px;flex-wrap:wrap}@media(max-width:1000px){.plans{grid-template-columns:repeat(2,1fr)}}@media(max-width:700px){.wrap{width:calc(100% - 28px)}.top{min-height:70px;flex-wrap:wrap;padding:12px 0}.brand{font-size:18px}nav{gap:10px;flex-wrap:wrap}nav .hide-mobile{display:none}.hero{padding:36px 0 48px}.hero h1{letter-spacing:-1px}.hero-image{margin-top:23px}.split,.cards,.steps,.plans,.faq,.contact{grid-template-columns:1fr}section{padding:53px 0}.feature-panel{padding:22px}}\n</style></head><body><header><div class="wrap top"><a class="brand" href="/"><span class="mark">⌕</span>stockfinder<em>pro</em></a><nav><a class="hide-mobile" href="#features">Features</a><a href="#pricing">Plans</a><a class="hide-mobile" href="#faq">FAQs</a><a href="/login">Login</a><a class="btn gold" href="/signup">Get Started</a></nav></div></header><main><div class="hero"><div class="wrap"><div class="eyebrow">Professional Indian equity screening platform</div><h1>Discover intraday setups.<br><span>Map swing trading zones.</span></h1><p class="lead">From fast-moving intraday opportunities to higher-timeframe demand and supply zones, StockFinder Pro brings your stock screening workflow into one powerful, organized terminal. Scan, shortlist and verify setups with clarity.</p><div class="actions"><a class="btn gold" href="#pricing">Explore Subscription Plans →</a><a class="btn" href="/login">Already a member? Login</a></div><div class="pill-row"><span class="pill">⚡ Intraday price action</span><span class="pill">▤ Demand &amp; Supply Zones</span><span class="pill">◉ Fresh &amp; Tested Zones</span><span class="pill">↗ EMA 9/20 Screening</span><span class="pill">▦ Multiple Timeframes</span></div><div class="hero-image"><img src="/landing-hero.png" alt="Illustrative StockFinder Pro trading platform showing intraday charts and swing demand and supply zones"><div class="image-caption">Concept illustration · Not a live platform screenshot or trading signal</div></div></div></div><section id="features"><div class="wrap"><div class="kicker">Built around your trading style</div><h2>Intraday speed. Swing trading structure.</h2><p class="desc">Two complementary workflows in one terminal. Discover potential candidates quickly, then validate them using your own chart and risk analysis.</p><div class="split"><article class="feature-panel goldline"><div class="symbol">⚡</div><div class="kicker">For active day traders</div><h3>Intraday Stock Screener</h3><p>Identify stocks worth watching during the trading session using price-action and trend filters.</p><ul><li>Open = High and Open = Low screening</li><li>9/20 EMA trend and crossover analysis</li><li>Breakout, pullback and momentum candidates</li><li>F&amp;O and supported equity universes</li><li>Sector strength and market movers</li></ul></article><article class="feature-panel green"><div class="symbol">▤</div><div class="kicker">For structured swing traders</div><h3>Demand &amp; Supply Zone Screener</h3><p>Shortlist potential higher-timeframe zones and review price reaction around meaningful areas.</p><ul><li>RBR, DBR, RBD and DBD structures</li><li>Fresh and previously tested zone filters</li><li>Daily, weekly, monthly, quarterly and half-yearly views</li><li>Zone boundaries and indicative risk levels</li><li>Structured zones with up to two base candles</li></ul></article></div></div></section><section><div class="wrap"><div class="kicker">Why StockFinder Pro</div><h2>Less searching. More focused chart review.</h2><div class="cards"><article class="card"><span class="ico">⌕</span><strong>Smart Stock Discovery</strong><p>Bring relevant stocks into a single shortlist instead of manually opening dozens of charts.</p></article><article class="card"><span class="ico">▱</span><strong>Zone Status Filters</strong><p>Separate fresh zone candidates from zones that have already been tested.</p></article><article class="card"><span class="ico">◷</span><strong>Multiple Timeframes</strong><p>Compare intraday conditions with higher-timeframe swing trading structures.</p></article><article class="card"><span class="ico">↗</span><strong>Trend &amp; Momentum</strong><p>Combine EMA analysis and price action for an organized intraday workflow.</p></article><article class="card"><span class="ico">▦</span><strong>Sector Overview</strong><p>Monitor strength and weakness across supported market sectors and stock universes.</p></article><article class="card"><span class="ico">◈</span><strong>Professional Terminal</strong><p>Clean, responsive layouts designed for desktop and mobile market review.</p></article></div></div></section><section><div class="wrap"><div class="kicker">Getting started</div><h2>Three steps to a focused workflow.</h2><div class="steps"><div class="step"><b>01 · Create your account</b><p>Sign up once, select a plan and complete secure payment verification.</p></div><div class="step"><b>02 · Choose your screener</b><p>Explore intraday setups or swing demand and supply zones with your preferred filters.</p></div><div class="step"><b>03 · Validate before trading</b><p>Review chart structure, liquidity, stop-loss and risk independently before placing a trade.</p></div></div></div></section><section id="pricing"><div class="wrap"><div class="kicker">Membership</div><h2>Choose your StockFinder Pro access.</h2><p class="desc">All plans provide access to supported intraday and demand &amp; supply screening features for the selected period. Payments are processed through Razorpay.</p><div class="plans"><article class="plan"><h3>Monthly</h3><div class="amount">₹999</div><small>1 month</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=monthly">Choose Monthly</a></article><article class="plan"><h3>Quarterly</h3><div class="amount">₹1,499</div><small>3 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=quarterly">Choose Quarterly</a></article><article class="plan"><h3>Half-Yearly</h3><div class="amount">₹2,999</div><small>6 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn" href="/checkout?plan=halfyearly">Choose Half-Yearly</a></article><article class="plan popular"><div class="tag">BEST VALUE · SAVE 58%</div><h3>Yearly</h3><div class="amount">₹4,999</div><small>12 months</small><ul><li>Intraday screener</li><li>Demand &amp; supply zones</li><li>EMA &amp; sector tools</li></ul><a class="btn gold" href="/checkout?plan=yearly">Choose Yearly</a></article></div><p class="disclaimer">Access is activated only after verified payment. Existing members with an active subscription can log in without paying again. Displayed prices match the current application configuration.</p></div></section><section id="faq"><div class="wrap"><div class="kicker">FAQs</div><h2>Know before you subscribe.</h2><div class="faq"><article class="faq-item"><h3>Is this an automated trading or brokerage service?</h3><p>No. StockFinder Pro is an analytical screening tool, not a broker or automated order execution platform.</p></article><article class="faq-item"><h3>Are the setups guaranteed to be profitable?</h3><p>No. Results may be delayed or incomplete and do not guarantee outcomes. Always independently verify signals and manage risk.</p></article><article class="faq-item"><h3>Do I need to pay each time I log in?</h3><p>No. A verified active membership remains valid until its expiry date. Payment is needed when a subscription is not active.</p></article><article class="faq-item"><h3>Can I use the screener on PC and mobile?</h3><p>The interface supports both. Sign in separately on each device using your registered account.</p></article></div></div></section><section id="contact"><div class="wrap contact"><div><div class="kicker">Support</div><h2>Need help getting started?</h2><p class="desc">For login, payment or membership questions, contact support with your registered email and a brief description. Never share passwords or OTPs.</p></div><div class="contact-panel"><h3>StockFinder Pro Support</h3>{% if support_email %}<p>Email our support team:</p><a href="mailto:{{ support_email }}?subject=StockFinder%20Pro%20Support">{{ support_email }}</a>{% else %}<p>Support email will appear here once the platform owner configures <code>SUPPORT_EMAIL</code>.</p>{% endif %}</div></div></section></main><footer><div class="wrap foot"><span>© <span id="year"></span> StockFinder Pro. All rights reserved.</span><div class="footlinks"><a href="#features">Features</a><a href="#pricing">Plans</a><a href="#faq">FAQs</a><a href="/login">Login</a></div><div class="disclaimer">For analytical and educational use only. Not investment advice. Trading involves risk.</div></div></footer><script>document.getElementById(\'year\').textContent=new Date().getFullYear()</script></body></html>'
 
 LOGIN_PAGE_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -2076,16 +2125,17 @@ body{min-height:100dvh!important;height:auto!important;background:radial-gradien
 </head>
 <body>
   <div class="login-card">
-    <div style="text-align:center;margin-bottom:16px"><a href="/" style="color:#edf5fa;text-decoration:none;font-weight:800;font-size:14px">◉ STOCKFINDER <span style="color:#32d596">PRO</span></a></div>
+    <div style="text-align:center;margin-bottom:16px"><a href="/" class="sfp-auth-logo">stockfinder<span>pro</span></a></div>
     <div class="brand">Welcome Back</div>
     <p style="text-align:center;color:#9fb0bd;font-size:12px;line-height:1.7;margin:-12px 0 24px">Sign in to access your stock screener, demand &amp; supply zones and market analysis tools.</p>
     {% if error %}
       <div class="error-msg">{{ error }}</div>
     {% endif %}
+    {% if resume %}<p style="color:#ffc365;font-size:13px">Your email is already registered. Sign in to continue your subscription or access your account.</p>{% endif %}
     <form action="/login" method="POST">
       <div class="form-group">
         <label>Email Address</label>
-        <input type="email" name="email" placeholder="trader@example.com" required />
+        <input type="email" name="email" placeholder="trader@example.com" value="{{ email|default('') }}" required />
       </div>
       <div class="form-group">
         <label>Password</label>
@@ -2094,70 +2144,37 @@ body{min-height:100dvh!important;height:auto!important;background:radial-gradien
       </div>
       <button type="submit" class="btn-login">Login to Terminal 🚀</button>
     </form>
-    <a href="{{ url_for('signup', plan=session.get('selected_plan')) if session.get('selected_plan') else url_for('plans_page') }}" class="back-link">New to StockFinder Pro? Create an account</a>
+    <a href="{{ url_for('signup', plan=session.get('selected_plan')) if session.get('selected_plan') else url_for('signup') }}" class="back-link">New to StockFinder Pro? Create an account</a>
     <div style="display:flex;justify-content:center;gap:17px;flex-wrap:wrap;margin-top:22px;font-size:12px"><a href="/#features" style="color:#9fb0bd">Features</a><a href="/plans" style="color:#9fb0bd">Plans</a><a href="/#contact" style="color:#9fb0bd">Contact Support</a><a href="/" style="color:#9fb0bd">Home</a></div>
   </div>
 </body>
 </html>
 """
 
-SIGNUP_PAGE_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sign Up - Stock Finder Pro</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-  <style>
-    :root {
-      --bg: #0a0a0c; --card: rgba(24, 24, 28, 0.85); --border: rgba(255, 255, 255, 0.08);
-      --text: #e0e0e0; --muted: #8b8b93; --primary: #f39c12; --strong-text: #ffffff; --red: #e74c3c;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', sans-serif; }
-    body { background-color: var(--bg); color: var(--text); height: 100vh; display: flex; justify-content: center; align-items: center; }
-    .signup-card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 2.5rem; width: 100%; max-width: 400px; box-shadow: 0 20px 50px rgba(0,0,0,0.8); backdrop-filter: blur(16px); }
-    .brand { font-weight: 800; font-size: 1.25rem; color: var(--primary); margin-bottom: 1.5rem; text-align: center; }
-    .form-group { margin-bottom: 1.2rem; }
-    label { display: block; font-size: 0.75rem; font-weight: 700; color: var(--muted); margin-bottom: 0.4rem; text-transform: uppercase; }
-    input { width: 100%; background: rgba(0, 0, 0, 0.4); border: 1px solid var(--border); padding: 0.8rem 1rem; border-radius: 10px; color: var(--strong-text); font-size: 0.9rem; outline: none; }
-    input:focus { border-color: var(--primary); box-shadow: 0 0 10px rgba(243, 156, 18, 0.2); }
-    .btn-signup { width: 100%; background: var(--primary); color: #000; padding: 0.9rem; border-radius: 10px; font-weight: 700; border: none; cursor: pointer; font-size: 0.95rem; margin-top: 1rem; transition: background 0.2s; }
-    .btn-signup:hover { background: #e67e22; }
-    .back-link { display: block; text-align: center; margin-top: 1rem; font-size: 0.78rem; color: var(--muted); text-decoration: none; }
-    .back-link:hover { color: var(--strong-text); }
-    .error-msg { background: rgba(231, 76, 60, 0.15); border: 1px solid var(--red); color: var(--red); padding: 0.6rem; border-radius: 8px; font-size: 0.75rem; margin-bottom: 1rem; text-align: center; }
-  
-/* Unified StockFinder Pro visual system */
-:root{--bg:#070d12!important;--card:#101b23!important;--border:#30414c!important;--text:#c3d0d8!important;--muted:#93a5b1!important;--primary:#f6aa2a!important;--strong-text:#eef4f7!important;--red:#ff5a65!important}
-body{min-height:100dvh!important;height:auto!important;background:radial-gradient(ellipse at 75% 0%,rgba(32,207,131,.12),transparent 45%),#070d12!important;padding:80px 16px 30px!important;color:#c3d0d8!important}
-.login-card,.signup-card,.reset-card,.otp-card,.forgot-card{background:linear-gradient(145deg,#14232c,#0c151c)!important;border:1px solid #30414c!important;border-radius:18px!important;box-shadow:0 24px 65px #0006!important;padding:clamp(22px,5vw,42px)!important;max-width:440px!important}
-.brand{color:#eef4f7!important;letter-spacing:-.5px}.brand:before{content:'●';color:#20cf83;margin-right:8px;font-size:13px}input{background:#0a141b!important;border:1px solid #344754!important;color:#eef4f7!important;min-height:46px!important}input:focus{border-color:#f6aa2a!important;box-shadow:0 0 0 3px #f6aa2a18!important}.btn-login,.btn-signup,button[type=submit]{background:#f6aa2a!important;color:#101820!important;border-radius:10px!important;min-height:46px!important}.btn-login:hover,.btn-signup:hover,button[type=submit]:hover{background:#ffbf53!important}.back-link,.forgot-link{color:#f6aa2a!important}@media(max-width:500px){body{padding:55px 14px 25px!important}.login-card,.signup-card{width:100%!important}}
-</style>
-</head>
-<body>
-  <div class="signup-card">
-    <div class="brand">⚡ CREATE ACCOUNT</div>
-    {% if error %}
-      <div class="error-msg">{{ error }}</div>
-    {% endif %}
-    <form action="/signup" method="POST"><input type="hidden" name="plan" value="{{ plan|default('monthly') }}">
-      <div class="form-group">
-        <label>Email Address</label>
-        <input type="email" name="email" placeholder="trader@example.com" required />
-      </div>
-      <div class="form-group">
-        <label>Password</label>
-        <input type="password" name="password" placeholder="••••••••" required />
-      </div>
-      <button type="submit" class="btn-signup">Sign Up & Save 🚀</button>
-    </form>
-    <a href="/login" class="back-link">Already have an account? Login</a>
-  </div>
-</body>
-</html>
-"""
+SIGNUP_PAGE_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Create account | StockFinderPro</title><style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#18251e 0, #080e14 55%);color:#eaf0f4;font:15px system-ui,sans-serif;min-height:100dvh;display:grid;place-items:center;padding:24px 12px}main{width:min(100%,480px);background:#0c141c;border:1px solid #26343e;border-radius:20px;padding:24px;box-shadow:0 20px 60px #0005}nav{display:flex;background:#131d26;border:1px solid #28333c;border-radius:12px;padding:4px}nav a{flex:1;text-align:center;padding:11px;color:#aab6c2;text-decoration:none;font-weight:700;border-radius:9px}nav a.active{background:#202d37;color:#fff}h1{font-size:27px;letter-spacing:-.8px;margin:22px 0 6px}p{color:#aab6c2;line-height:1.5;margin:0 0 18px}label{display:block;color:#c0cad3;font-size:13px;font-weight:600;margin:14px 0 7px}input:not([type=checkbox]){width:100%;border:1px solid #35434d;background:#141e27;color:#fff;border-radius:11px;min-height:48px;padding:12px 14px;font:inherit;outline:none}input:focus{border-color:#8be34e;box-shadow:0 0 0 3px #85df4920}.pw{position:relative}.pw input{padding-right:65px!important}.show{position:absolute;right:8px;top:10px;background:transparent;border:0;color:#a9df80;padding:6px;cursor:pointer}.meter{height:5px;background:#28333e;border-radius:6px;overflow:hidden;margin:12px 0 6px}.meter div{height:100%;width:0;background:#ed7979;transition:width .2s}.rules{display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:11px;color:#aab6c2;margin:8px 0 12px}.rules span.ok{color:#a2e976}.primary{width:100%;min-height:50px;margin-top:18px;background:linear-gradient(#9ae951,#70ca32);border:1px solid #a6ed72;color:#101a0b;border-radius:12px;font:700 16px system-ui;cursor:pointer}.primary:disabled{opacity:.5;cursor:not-allowed}a{color:#a4e86e}.agreement{display:flex;align-items:flex-start;gap:9px;font-size:12px;line-height:1.6;font-weight:400}.agreement input{accent-color:#8be34e;margin-top:4px;flex:none}.error{border:1px solid #d15d68;background:#49212a;color:#ffd1d5;border-radius:9px;padding:12px;font-size:13px}.fine{font-size:12px;margin:8px 0;color:#9eacb7}.foot{text-align:center;margin:18px 0 0;font-size:12px}.secondary{background:none;border:0;color:#a4e86e;padding:10px 0;cursor:pointer;font:inherit}@media(max-width:440px){main{padding:17px}.rules{font-size:10px}h1{font-size:24px}}
+
+/* Obsidian Gold authentication theme */
+body{background:radial-gradient(ellipse at 75% 0%,#163127 0%,transparent 45%),radial-gradient(ellipse at 10% 80%,#30210e55,transparent 50%),#070d12;padding:24px 12px;}
+main{background:linear-gradient(145deg,#14232c,#0c151c);border-color:#30414c;box-shadow:0 24px 65px #0008,0 0 32px #f6aa2a0b;transition:border-color .2s,box-shadow .2s;}
+main:hover{border-color:#f6aa2a55;box-shadow:0 24px 65px #0008,0 0 32px #f6aa2a14;}
+nav a,input:not([type=checkbox]),.primary,.show,.secondary,.agreement a{transition:background .2s,border-color .2s,box-shadow .2s,color .2s,transform .2s;}
+nav a:hover{background:#f6aa2a19;color:#ffca70;}nav a.active{background:#f6aa2a20;color:#ffc365;box-shadow:inset 0 0 0 1px #f6aa2a55;}
+input:not([type=checkbox]){background:#0a141b;border-color:#344754;}input:not([type=checkbox]):hover{border-color:#f6aa2a88;}input:not([type=checkbox]):focus{border-color:#f6aa2a;box-shadow:0 0 0 3px #f6aa2a18;}
+.primary{background:linear-gradient(180deg,#ffc45c,#f6aa2a);border-color:#ffd086;color:#101820;box-shadow:0 5px 20px #f6aa2a20;}.primary:hover:not(:disabled){background:linear-gradient(180deg,#ffd58b,#ffb83e);box-shadow:0 8px 26px #f6aa2a45;transform:translateY(-1px);}.primary:active:not(:disabled){transform:translateY(0);}
+a,.show,.secondary{color:#f6aa2a;}.agreement a:hover,.show:hover,.secondary:hover{color:#ffe0a2;text-shadow:0 0 12px #f6aa2a66;}.agreement input{accent-color:#f6aa2a;}.rules span.ok{color:#40dc98;}
+.brand-signup{display:block;text-align:center;margin:0 0 18px;font-weight:800;letter-spacing:.7px;color:#eef4f7;text-decoration:none;font-size:14px;}.brand-signup span{color:#f6aa2a;}.brand-signup:hover{color:#ffc365;}
+:focus-visible{outline:2px solid #ffc365;outline-offset:3px;}@media(prefers-reduced-motion:reduce){*{transition:none!important;transform:none!important;}}
+</style></head><body><main><a class="brand-signup" href="/">stockfinder<span>pro</span></a><nav><a href="{{ url_for('login_page', plan=plan) if plan else url_for('login_page') }}">Sign in</a><a href="{{ url_for('signup', plan=plan) if plan else url_for('signup') }}" class="active" aria-current="page">Create account</a></nav><h1>{{ 'Verify your email' if otp_stage else 'Create your account' }}</h1><p>{{ 'Enter the 6-digit code sent to your email.' if otp_stage else "We'll send a code to your email to confirm it." }}</p>{% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+<form action="/signup" method="post"><input type="hidden" name="csrf" value="{{ csrf|default('') }}"><input type="hidden" name="plan" value="{{ plan|default('') }}">
+{% if not otp_stage %}<label for="full_name">Full name</label><input id="full_name" name="full_name" autocomplete="name" maxlength="100" required placeholder="Enter your full name" value="{{ full_name|default('') }}">
+<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" maxlength="120" required placeholder="you@example.com" value="{{ email|default('') }}" {{ 'readonly' if otp_stage else '' }}>
+<label for="mobile">Mobile number <small>(optional)</small></label><input id="mobile" name="mobile" type="tel" autocomplete="tel" maxlength="16" placeholder="+91 98765 43210" value="{{ mobile|default('') }}"><div class="fine">Mobile number is not verified; OTP is sent by email only.</div>
+{% else %}<input type="hidden" name="email" value="{{ email }}"><div class="fine">Code sent to {{ email }}</div><label for="otp">Email verification code</label><input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="6-digit code"><div class="fine">Valid for 5 minutes. Resend after 60 seconds.</div><button class="secondary" type="submit" name="action" value="send_otp" formnovalidate>Resend code</button> · <a href="{{ url_for('signup', plan=plan) if plan else url_for('signup') }}">Change email</a>{% endif %}
+{% if not otp_stage %}<label for="password">Password</label><div class="pw"><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required placeholder="Create a strong password"><button class="show" type="button" id="show">Show</button></div><div class="fine" id="status" aria-live="polite">Use at least 8 characters.</div>
+<label for="confirm">Confirm password</label><input id="confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required placeholder="Re-enter password"><div class="fine" id="match" aria-live="polite"></div>
+<label class="agreement"><input type="checkbox" name="accept_terms" value="yes" required><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms &amp; Conditions</a>, <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/refund-policy" target="_blank" rel="noopener">Refund Policy</a>.</span></label>{% endif %}<button class="primary" type="submit" name="action" value="{{ 'verify' if otp_stage else 'send_otp' }}">{{ 'Verify & Create Account' if otp_stage else 'Continue' }}</button></form><p class="foot">Secure email verification · StockFinderPro</p></main>
+<script>(function(){const p=document.getElementById('password'),c=document.getElementById('confirm'),e=document.getElementById('email'),status=document.getElementById('status'),m=document.getElementById('match');if(!p||!c)return;function update(){const v=p.value,f=v.toLowerCase(),local=e?e.value.split('@')[0].toLowerCase():'';const n=Array.from(v).length;const ok=n>=8&&n<=128&&new Set(f).size>=6&&!['password','qwerty','123456','stockfinder','letmein','admin123','welcome123'].some(x=>f.includes(x))&&!(local.length>=3&&f.includes(local));status.textContent=!v?'Use at least 8 characters.':ok?'✓ Secure password':'Weak password — choose a longer, less predictable password.';status.style.color=!v?'#93a5b1':ok?'#40dc98':'#f38d95';c.setCustomValidity(c.value===v?'':'Passwords do not match.');m.textContent=c.value?(c.value===v?'✓ Passwords match':'Passwords do not match'):'';m.style.color=c.value===v?'#a2e976':'#f38d95';}for(const x of [p,c,e])x.addEventListener('input',update);document.getElementById('show').addEventListener('click',function(){p.type=c.type=p.type==='password'?'text':'password';this.textContent=p.type==='password'?'Show':'Hide';});update();})();</script></body></html>"""
 
 FORGOT_PASSWORD_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -2187,14 +2204,14 @@ body{min-height:100dvh!important;height:auto!important;background:radial-gradien
 </head>
 <body>
   <div class="card">
-    <div class="brand">🔒 RESET PASSWORD</div>
+    <a class="auth-mark" href="/">stockfinder<span>pro</span></a><div class="brand">Forgot password?</div><p class="auth-intro">Enter your registered email to receive a secure verification code.</p>
     {% if error %}<div class="error-msg">{{ error }}</div>{% endif %}
     <form action="/forgot-password" method="POST">
       <div class="form-group">
         <label>Registered Email</label>
         <input type="email" name="email" placeholder="trader@example.com" required />
       </div>
-      <button type="submit" class="btn">Send OTP Code 🚀</button>
+      <button type="submit" class="btn">Send verification code</button>
     </form>
     <a href="/login" class="back-link">Back to Login</a>
   </div>
@@ -2229,14 +2246,14 @@ body{min-height:100dvh!important;height:auto!important;background:radial-gradien
 </head>
 <body>
   <div class="card">
-    <div class="brand">📬 ENTER 6-DIGIT OTP</div>
+    <a class="auth-mark" href="/">stockfinder<span>pro</span></a><div class="brand">Verify your email</div><p class="auth-intro">Enter the six-digit verification code sent to your registered email.</p>
     {% if error %}<div class="error-msg">{{ error }}</div>{% endif %}
     <form action="/verify-otp" method="POST">
       <div class="form-group">
         <label>Verification Code</label>
         <input type="text" name="otp" maxlength="6" placeholder="123456" required />
       </div>
-      <button type="submit" class="btn">Verify OTP ⚡</button>
+      <button type="submit" class="btn">Verify code</button>
     </form>
   </div>
 </body>
@@ -2251,7 +2268,7 @@ RESET_PASSWORD_HTML = """<!DOCTYPE html>
   <style>
     :root { --bg: #0a0a0c; --card: rgba(24, 24, 28, 0.85); --border: rgba(255, 255, 255, 0.08); --text: #e0e0e0; --muted: #8b8b93; --primary: #f39c12; --strong-text: #ffffff; --red: #e74c3c; }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', sans-serif; }
-    body { background-color: var(--bg); color: var(--text); height: 100vh; display: flex; justify-content: center; align-items: center; }
+    body { background-color: var(--bg); color: var(--text); min-height: 100vh; height:auto; padding:24px 12px; display: flex; justify-content: center; align-items: center; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 2.5rem; width: 100%; max-width: 400px; box-shadow: 0 20px 50px rgba(0,0,0,0.8); }
     .brand { font-weight: 800; font-size: 1.25rem; color: var(--primary); margin-bottom: 1.5rem; text-align: center; }
     .form-group { margin-bottom: 1.2rem; }
@@ -2269,15 +2286,26 @@ body{min-height:100dvh!important;height:auto!important;background:radial-gradien
 </head>
 <body>
   <div class="card">
-    <div class="brand">🔑 NEW PASSWORD</div>
+    <a class="auth-mark" href="/">stockfinder<span>pro</span></a><div class="brand">Create a new password</div><p class="auth-intro">Choose a secure password to regain access to your account.</p>
+    {% if error %}<p role="alert" style="color:#ff9b91;margin-bottom:12px">{{ error }}</p>{% endif %}
     <form action="/reset-password" method="POST">
       <div class="form-group">
         <label>Enter New Password</label>
-        <input type="password" name="password" placeholder="••••••••" required />
+        <input type="password" name="password" data-sfp-new-password autocomplete="new-password" minlength="8" maxlength="128" placeholder="Create strong password" required />
+<div class="sfp-pw-guide" style="font-size:12px;line-height:1.8;color:#aebbc9;margin:8px 0 14px">
+<div id="sfp-pw-status" aria-live="polite">Use at least 8 characters.</div>
+<label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input id="sfp-pw-show" type="checkbox" style="width:auto!important;min-height:0!important;height:auto"> Show passwords</label>
+</div>
+<label>Confirm password</label><input type="password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="128" required />
       </div>
-      <button type="submit" class="btn">Update Password 🚀</button>
+      <button type="submit" class="btn">Update password</button>
     </form>
   </div>
+<script>(function(){
+const p=document.querySelector('[data-sfp-new-password]'), c=document.querySelector('[name="confirm_password"]');
+if(!p||!c)return; const f=p.form, e=null, status=document.getElementById('sfp-pw-status');
+function update(){const v=p.value,f=v.toLowerCase(),local=e?e.value.split('@')[0].toLowerCase():'';const n=Array.from(v).length;const ok=n>=8&&n<=128&&new Set(f).size>=6&&!['password','qwerty','123456','stockfinder','letmein','admin123','welcome123'].some(x=>f.includes(x))&&!(local.length>=3&&f.includes(local));status.textContent=!v?'Use at least 8 characters.':ok?'✓ Secure password':'Weak password — choose a longer, less predictable password.';status.style.color=!v?'#93a5b1':ok?'#40dc98':'#f38d95';c.setCustomValidity(c.value===v?'':'Passwords do not match.');}
+p.addEventListener('input',update);c.addEventListener('input',update);f.addEventListener('submit',update);document.getElementById('sfp-pw-show').addEventListener('change',e=>{p.type=c.type=e.target.checked?'text':'password';});update();})();</script>
 </body>
 </html>
 """
@@ -2348,7 +2376,7 @@ def seo_sitemap():
 @app.route('/robots.txt')
 def seo_robots():
     from flask import Response
-    rules = ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /admin', 'Disallow: /account', 'Disallow: /settings', 'Disallow: /terminal', 'Disallow: /journal', 'Disallow: /checkout', 'Disallow: /login', 'Disallow: /signup', 'Disallow: /forgot-password', 'Disallow: /verify-otp', 'Disallow: /reset-password', 'Disallow: /logout', 'Disallow: /partner-demo', 'Sitemap: ' + SEO_HOME + 'sitemap.xml']
+    rules = ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /admin', 'Disallow: /account', 'Disallow: /settings', 'Disallow: /terminal', 'Disallow: /journal', 'Disallow: /checkout', 'Disallow: /login', 'Disallow: /signup', 'Disallow: /forgot-password', 'Disallow: /verify-otp', 'Disallow: /reset-password', 'Disallow: /logout', 'Sitemap: ' + SEO_HOME + 'sitemap.xml']
     return Response('\n'.join(rules) + '\n', mimetype='text/plain')
 
 
@@ -2370,59 +2398,353 @@ def seo_private_noindex(response):
 def landing_hero_asset():
     return send_from_directory(basedir, "landing-hero.png")
 
+def unified_landing_policies(html):
+    # Keep a single canonical policy navigation in the landing footer.
+    labels = {'terms': 'Terms &amp; Conditions', 'privacy': 'Privacy Policy', 'refund-policy': 'Refund Policy'}
+    links = '<nav class="sfp-policy-links" aria-label="Policies">' + ''.join('<a href="/'+path+'">'+label+'</a>' for path,label in labels.items()) + '</nav>'
+    style = '<style>.sfp-policy-links{display:flex;flex-wrap:wrap;justify-content:center;gap:12px 22px;padding:18px 16px;border-top:1px solid #f39c122e;background:#0d121b}.sfp-policy-links a{color:#c4d5da;text-decoration:none;font-weight:600;transition:color .2s,text-shadow .2s}.sfp-policy-links a:hover,.sfp-policy-links a:focus-visible{color:#ffb53f;text-shadow:0 0 14px #f6aa2a55}.sfp-policy-links a:focus-visible{outline:2px solid #ffb53f;outline-offset:4px}</style>'
+    # Normalize existing policy anchors (including legacy fragment links) to the shared routes.
+    def canonical(m):
+        tag=m.group(0)
+        label=re.sub(r'<[^>]+>', '', tag).strip().lower().replace('&amp;', '&')
+        if label in ('terms', 'terms & conditions', 'terms and conditions', 'terms of service', 'terms of use'): path='terms'
+        elif label in ('privacy', 'privacy policy'): path='privacy'
+        elif label in ('refund', 'refunds', 'refund policy', 'refund & cancellation policy', 'refund and cancellation policy', 'cancellation & refund policy'): path='refund-policy'
+        else: return tag
+        return re.sub(r"href\s*=\s*([\"']).*?\1", 'href="/'+path+'"', tag, count=1, flags=re.I)
+    html=re.sub(r'<a\b[^>]*>.*?</a\s*>',canonical,html,flags=re.I|re.S)
+    # Add links only when the footer does not already contain all three.
+    footer=re.search(r'<footer\b[^>]*>.*?</footer\s*>',html,re.I|re.S)
+    if not footer or not all(re.search(r'href=[\"\']/'+p+r'[\"\']',footer.group(0)) for p in labels):
+        html=re.sub(r'</body\s*>',lambda m: style+links+m.group(0),html,count=1,flags=re.I)
+    return html
+
+
 @app.route("/")
 def landing_page():
-    # Always show the landing page, even if a login session exists.
-    # Login/signup routes handle subscription-based redirects separately.
-    return render_template_string(seo_landing_template(LANDING_PAGE_HTML), support_email=os.getenv("SUPPORT_EMAIL", "").strip())
+    user = current_user()
+    if user and not active_subscription(user):
+        return resume_account(user)
+    return render_template_string(unified_landing_policies(seo_landing_template(LANDING_PAGE_HTML)), support_email=os.getenv("SUPPORT_EMAIL", "").strip())
 
 @app.route("/plans")
 def plans_page():
     session.pop("selected_plan", None)
     return redirect(url_for("landing_page", _anchor="plans"))
 
+def password_policy_error(password, email, confirm):
+    if not isinstance(password, str) or not 8 <= len(password) <= 128:
+        return "Password must contain 8–128 characters."
+    if password != confirm:
+        return "Passwords do not match."
+    folded = password.casefold()
+    local = (email or '').split('@')[0].casefold()
+    if (local and len(local) >= 3 and local in folded) or (email and email.casefold() in folded):
+        return "Do not include your email or email username in your password."
+    if any(word in folded for word in ('password', 'qwerty', '123456', 'stockfinder', 'letmein', 'admin123', 'welcome123')) or len(set(folded)) < 6:
+        return "Choose a less predictable password."
+    return None
+
+
+def signup_otp_digest(email, token, otp):
+    return hmac.new(app.secret_key.encode() if isinstance(app.secret_key, str) else app.secret_key,
+                    ('signup:' + email + ':' + token + ':' + otp).encode(), hashlib.sha256).hexdigest()
+
+
+def signup_rate_take(key, now, maximum):
+    key = hashlib.sha256(key.encode()).hexdigest()
+    row = db.session.get(SignupOTPRate, key)
+    if not row:
+        row = SignupOTPRate(key=key, started_at=now, count=0)
+        db.session.add(row)
+    if now - row.started_at >= timedelta(hours=1):
+        row.started_at, row.count = now, 0
+    if row.count >= maximum:
+        return False
+    row.count += 1
+    return True
+
+
+POLICY_CONTENT = {
+    'terms': ('Terms & Conditions', [('Service', 'StockFinderPro provides stock-screening and market-information tools for educational and analytical purposes. It does not provide personalized investment advice or guaranteed returns.'), ('Account security', 'Use accurate registration information, protect your password and do not share OTPs. You are responsible for authorized use of your account.'), ('Subscriptions', 'Review the price, duration and applicable charges before payment. Access is subject to the selected subscription and platform availability. See the Refund Policy for payment disputes.'), ('Market risk', 'Market data may be delayed, incomplete or incorrect. Trading involves risk; independently verify information before making decisions.'), ('Rights and support', 'Nothing in these terms excludes rights that cannot lawfully be excluded. Contact support for account or payment concerns.')]),
+    'privacy': ('Privacy Policy', [('Information collected', 'Account registration collects name, email, optional mobile number, password hash and email-verification records. Login, subscription and payment-reference records may also be stored.'), ('Purpose', 'Information is used to verify accounts, provide access, maintain security, administer subscriptions and respond to support requests.'), ('Service providers', 'Email verification and payment processing use external service providers. Payment credentials are handled by the payment provider.'), ('Your choices', 'The mobile number is optional and is not verified by SMS. Contact support to request access, correction or deletion of personal information, subject to applicable retention requirements.')]),
+    'refund-policy': ('Refund & Cancellation Policy', [('Request review', 'If you experience duplicate charges, a successful payment without subscription activation, or another payment or service issue, you may request a refund review.'), ('How to request', 'Contact support using your registered email. Include the payment ID, date, amount and reason. Never send your password, OTP or card details.'), ('Review and decision', 'Support will verify the payment and assess the request. Refund eligibility depends on the circumstances and applicable consumer rights. A submitted request is not automatic approval.'), ('Refund processing', 'Approved refunds will be initiated through the original payment provider and returned to the original payment method where supported. Actual credit timing depends on the provider and bank.'), ('Cancellation', 'Contact support for cancellation or renewal concerns. Any applicable refund or remaining access will be confirmed during review.')])
+}
+
+@app.route('/terms')
+@app.route('/privacy')
+@app.route('/refund-policy')
+def public_policy():
+    title, sections = POLICY_CONTENT[request.path.strip('/')]
+    support = os.getenv('SUPPORT_EMAIL','').strip()
+    return render_template_string("""
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} | StockFinderPro</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <style>
+    :root{
+      --bg:#091416;
+      --panel:rgba(12,29,34,.94);
+      --panel-strong:rgba(16,38,42,.98);
+      --text:#ced9e5;
+      --muted:#8ca0b4;
+      --strong:#f5f9fc;
+      --primary:#f3aa2b;
+      --accent:#35d7a0;
+      --border:rgba(243,170,43,.18);
+      --border-soft:rgba(53,215,160,.18);
+      --shadow:0 24px 60px rgba(0,0,0,.55);
+      --hover:rgba(243,170,43,.08);
+    }
+    *{box-sizing:border-box}
+    body{
+      margin:0;
+      min-height:100vh;
+      font-family:'Plus Jakarta Sans',system-ui,sans-serif;
+      color:var(--text);
+      background:
+        radial-gradient(circle at top right, rgba(243,170,43,.10), transparent 28%),
+        radial-gradient(circle at bottom left, rgba(53,215,160,.07), transparent 24%),
+        linear-gradient(110deg,#091416 0%,#0c2721 100%);
+      position:relative;
+      overflow-x:hidden;
+    }
+    body::before{
+      content:"";
+      position:fixed;
+      inset:0;
+      pointer-events:none;
+      background-image:
+        linear-gradient(to right, rgba(243,170,43,.03) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(243,170,43,.03) 1px, transparent 1px);
+      background-size:48px 48px;
+      mask-image:linear-gradient(to bottom, rgba(0,0,0,.6), transparent 90%);
+    }
+    .shell{max-width:1240px;margin:0 auto;padding:28px 24px 60px;position:relative;z-index:1}
+    .topbar{
+      display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
+      background:var(--panel);border:1px solid var(--border);border-radius:18px;padding:14px 16px;
+      backdrop-filter:blur(16px);box-shadow:var(--shadow);margin-bottom:18px;
+    }
+    .brand{display:flex;align-items:center;gap:10px;color:var(--strong);font-weight:800;letter-spacing:.2px;text-decoration:none}
+    .dot{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
+    .brand .brand-pro{color:var(--primary)}
+    nav{display:flex;flex-wrap:wrap;gap:10px}
+    .nav-link{
+      text-decoration:none;color:var(--muted);font-size:.92rem;font-weight:700;padding:10px 14px;border-radius:12px;
+      border:1px solid transparent;transition:all .22s ease;background:transparent;
+    }
+    .nav-link:hover{color:var(--strong);background:var(--hover);border-color:var(--border);transform:translateY(-1px)}
+    .nav-link.active{color:#111820;background:linear-gradient(180deg,#ffc45c 0%, #f6aa2a 100%);box-shadow:0 10px 24px rgba(246,170,42,.25)}
+    .hero{
+      background:linear-gradient(180deg,rgba(16,36,41,.96),rgba(9,23,27,.96));
+      border:1px solid var(--border);border-radius:24px;padding:28px 24px;box-shadow:var(--shadow);backdrop-filter:blur(18px);
+      margin-bottom:18px;overflow:hidden;position:relative;
+    }
+    .hero::after{content:"";position:absolute;inset:auto -80px -80px auto;width:220px;height:220px;border-radius:50%;background:radial-gradient(circle, rgba(243,170,43,.14), transparent 68%);pointer-events:none}
+    .eyebrow{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;background:rgba(53,215,160,.08);border:1px solid var(--border-soft);color:var(--accent);font-size:.78rem;font-weight:800;text-transform:uppercase;letter-spacing:.6px}
+    h1{margin:16px 0 10px;color:var(--strong);font-size:clamp(2rem,4vw,2.8rem);line-height:1.1}
+    .sub{margin:0;color:var(--muted);font-size:1rem;max-width:720px}
+    .meta{margin-top:14px;display:flex;flex-wrap:wrap;gap:10px;color:var(--muted);font-size:.86rem}
+    .meta-chip{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07)}
+    .content{display:grid;gap:14px}
+    .card{
+      background:var(--panel);border:1px solid rgba(255,255,255,.06);border-radius:18px;padding:20px 18px;
+      box-shadow:var(--shadow);backdrop-filter:blur(16px);transition:transform .22s ease,border-color .22s ease,box-shadow .22s ease,background .22s ease;
+    }
+    .card:hover{transform:translateY(-3px);border-color:var(--border);box-shadow:0 28px 60px rgba(0,0,0,.62),0 0 0 1px rgba(243,170,43,.06) inset;background:var(--panel-strong)}
+    .card h2{margin:0 0 10px;color:var(--strong);font-size:1.08rem}
+    .card p{margin:0;color:var(--text);line-height:1.82}
+    .support{
+      margin-top:6px;background:linear-gradient(180deg,rgba(53,215,160,.07),rgba(53,215,160,.03));border:1px solid var(--border-soft)
+    }
+    .support a{display:inline-flex;align-items:center;gap:10px;text-decoration:none;color:var(--accent);font-weight:800;padding:12px 14px;border-radius:12px;background:rgba(0,0,0,.18);border:1px solid rgba(53,215,160,.14);transition:all .22s ease}
+    .support a:hover{transform:translateY(-1px);background:rgba(53,215,160,.09);box-shadow:0 12px 26px rgba(53,215,160,.14)}
+    .footer-note{margin-top:16px;text-align:center;color:var(--muted);font-size:.84rem}
+    @media (max-width:640px){
+      .shell{padding:16px 12px 34px}
+      .topbar,.hero,.card{border-radius:16px}
+      .hero{padding:22px 18px}
+      nav{width:100%}
+      .nav-link{flex:1;text-align:center;padding:10px 12px;font-size:.85rem}
+      h1{font-size:1.8rem}
+      .card{padding:16px}
+    }
+    :focus-visible{outline:2px solid #ffc45c;outline-offset:3px}
+    @media(prefers-reduced-motion:reduce){*{transition:none!important;transform:none!important}}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="topbar">
+      <a class="brand" href="/"><span>stockfinder<span class="brand-pro">pro</span></span></a>
+      <nav>
+        <a class="nav-link" href="/">Home</a>
+        <a class="nav-link" href="/signup">Create account</a>
+        <a class="nav-link {{ 'active' if request.path == '/terms' else '' }}" href="/terms">Terms &amp; Conditions</a>
+        <a class="nav-link {{ 'active' if request.path == '/privacy' else '' }}" href="/privacy">Privacy Policy</a>
+        <a class="nav-link {{ 'active' if request.path == '/refund-policy' else '' }}" href="/refund-policy">Refund Policy</a>
+      </nav>
+    </div>
+
+    <section class="hero">
+      
+      <h1>{{ title }}</h1>
+      
+      <div class="meta">
+        
+        <span class="meta-chip">Version 2026-12-06-v1</span>
+        
+      </div>
+    </section>
+
+    <section class="content">
+      {% for heading, body in sections %}
+      <article class="card">
+        <h2>{{ heading }}</h2>
+        <p>{{ body }}</p>
+      </article>
+      {% endfor %}
+
+      <article class="card support">
+        <h2>Contact support</h2>
+        {% if support %}
+          <p style="margin-bottom:14px">For account, payment or policy-related concerns, contact support using your registered email address.</p>
+          <a href="mailto:{{ support }}?subject=StockFinderPro%20Support%20Request">{{ support }}</a>
+        {% else %}
+          <p>stockfinderpro2026@gmail.com</p>
+        {% endif %}
+      </article>
+    </section>
+  </div>
+</body>
+</html>
+""", title=title, sections=sections, support=support)
+
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
-    if request.method == "POST":
-        email = request.form.get("email", "").strip().lower()
-        password = request.form.get("password")
-        
-        print(f"📝 Signup Attempt - Email: {email}, Password Received: {bool(password)}") # డిబగ్ లాగ్
-        
-        if not email or not password:
-            return render_template_string(SIGNUP_PAGE_HTML, error="Email and password are required!")
-        
-        user_exists = User.query.filter_by(email=email).first()
-        if user_exists:
-            return render_template_string(SIGNUP_PAGE_HTML, error="Email already registered! Please login.")
-        
-        try:
-            hashed_password = generate_password_hash(password, method='pbkdf2:sha256')
-            new_user = User(email=email, password=hashed_password, watchlist="")
-            db.session.add(new_user)
-            db.session.commit()
-            print(f"✅ User successfully created in DB: {email}")
-        except Exception as e:
+    user = current_user()
+    if user: return resume_account(user)
+    chosen_plan = request.values.get('plan', '')
+    if chosen_plan not in PLAN_DETAILS: chosen_plan = ''
+    if chosen_plan: session['selected_plan'] = chosen_plan
+    else: session.pop('selected_plan', None)
+    if 'signup_csrf' not in session: session['signup_csrf'] = secrets.token_urlsafe(32)
+    def page(error=None, email='', stage=False, status=200):
+        return render_template_string(SIGNUP_PAGE_HTML, error=error, plan=chosen_plan,
+                                      email=email, otp_stage=stage, csrf=session['signup_csrf'],
+                                      full_name=request.form.get('full_name','')[:100], mobile=request.form.get('mobile','')[:16]), status
+    if request.method == 'GET':
+        return page()
+    if not hmac.compare_digest(session['signup_csrf'], request.form.get('csrf','')):
+        return page('Session expired. Please try again.', status=400)
+    email = request.form.get('email','').strip().lower()
+    if len(email)>120 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+        return page('Enter a valid email address.', status=400)
+    if not email_allowed(email): return page(PRIVATE_MESSAGE, status=403)
+    if User.query.filter_by(email=email).first():
+        return redirect(url_for('login_page', email=email, resume='1', plan=chosen_plan), code=303)
+    now = datetime.utcnow()
+    token = session.get('signup_browser')
+    row = db.session.get(SignupEmailOTP, email)
+    PendingSignup.query.filter(PendingSignup.accepted_at < now-timedelta(hours=24)).delete(synchronize_session=False)
+    db.session.commit()
+    pending = db.session.get(PendingSignup, email)
+    bound = bool(row and pending and token and row.browser_token == token and pending.browser_token == token)
+    action = request.form.get('action')
+    if action == 'send_otp':
+        resending = bound and not request.form.get('password')
+        if resending:
+            full_name, mobile, chosen_plan = pending.full_name, pending.mobile, pending.plan
+            password_hash, accepted_at = pending.password_hash, pending.accepted_at
+        else:
+            full_name = ' '.join(request.form.get('full_name','').split())
+            mobile = re.sub(r'[ ()-]', '', request.form.get('mobile',''))
+            if mobile and re.fullmatch(r'[6-9][0-9]{9}',mobile): mobile = '+91'+mobile
+            if not 2 <= len(full_name) <= 100 or any(ord(c)<32 for c in full_name):
+                return page('Enter a valid full name.', email, False, 400)
+            if mobile and not re.fullmatch(r'\+91[6-9][0-9]{9}',mobile):
+                return page('Enter a valid Indian mobile number or leave it blank.', email, False, 400)
+            if request.form.get('accept_terms') != 'yes':
+                return page('Please accept the terms, privacy and refund policies.', email, False, 400)
+            password = request.form.get('password','')
+            policy_error = password_policy_error(password, email, request.form.get('confirm_password',''))
+            if policy_error: return page(policy_error, email, False, 400)
+            password_hash = None
+            accepted_at = now
+        if row and now - row.sent_at < timedelta(seconds=60):
+            return page('Please wait 60 seconds before requesting another code.', email, resending, 429)
+        if not signup_rate_take('email:'+email, now, 5) or not signup_rate_take('ip:'+(client_ip() or 'unknown'), now, 20):
             db.session.rollback()
-            print(f"❌ Signup DB Error: {e}")
-            return render_template_string(SIGNUP_PAGE_HTML, error="Database error during signup. Try again.")
-        
-        chosen_plan = request.form.get('plan') or session.get('selected_plan')
-        establish_device_login(new_user)
-        if is_admin(new_user):
-            return redirect(url_for('admin_console'))
-        if active_subscription(new_user):
-            return redirect(url_for('terminal_app'))
-        if access_setting('payments') and chosen_plan in PLAN_DETAILS:
-            return redirect(url_for('checkout', plan=chosen_plan))
-        return redirect(url_for('subscription_details'))
-    selected = request.args.get('plan', '')
-    if selected in PLAN_DETAILS: session['selected_plan'] = selected
-    else: selected = session.get('selected_plan', '')
-    return render_template_string(SIGNUP_PAGE_HTML, plan=selected)
+            return page('Too many requests. Please try again later.', email, resending, 429)
+        if password_hash is None:
+            password_hash = generate_password_hash(password, method='pbkdf2:sha256')
+        token = secrets.token_hex(32)
+        session['signup_browser'] = token
+        otp = str(secrets.randbelow(900000)+100000)
+        if not row:
+            row = SignupEmailOTP(email=email)
+            db.session.add(row)
+        row.digest = signup_otp_digest(email, token, otp)
+        row.browser_token, row.expires_at, row.sent_at, row.attempts = token, now+timedelta(minutes=5), now, 0
+        db.session.merge(PendingSignup(email=email, browser_token=token, password_hash=password_hash,
+                         full_name=full_name, mobile=mobile, plan=chosen_plan, accepted_at=accepted_at))
+        try: db.session.commit()
+        except Exception:
+            db.session.rollback()
+            return page('Unable to start verification. Try again.', email, False, 503)
+        if not send_otp_email(email, otp, purpose='signup'):
+            row.expires_at = now
+            db.session.commit()
+            return page('Unable to send OTP. Please try again later.', email, True, 503)
+        return page(None, email, True)
+    if action != 'verify' or not bound:
+        return page('Request an email OTP first.', email, False, 400)
+    if row.expires_at <= now or row.attempts >= 5:
+        return page('OTP expired or attempt limit reached. Request a new OTP.', email, True, 400)
+    full_name, mobile, chosen_plan = pending.full_name, pending.mobile, pending.plan
+    password_hash, accepted_at = pending.password_hash, pending.accepted_at
+    otp = request.form.get('otp','').strip()
+    if not re.fullmatch(r'[0-9]{6}',otp) or not hmac.compare_digest(row.digest, signup_otp_digest(email,token,otp)):
+        row.attempts += 1
+        db.session.commit()
+        return page('Incorrect OTP. Request a new code after 5 incorrect attempts.', email, True, 400)
+    try:
+        # Consume the exact challenge atomically with account creation.
+        consumed = SignupEmailOTP.query.filter_by(email=email, digest=row.digest, browser_token=token).filter(SignupEmailOTP.attempts<5, SignupEmailOTP.expires_at>now).delete(synchronize_session=False)
+        if consumed != 1:
+            db.session.rollback()
+            return page('OTP already used. Request a new code.', email, True, 400)
+        new_user = User(email=email, password=password_hash, watchlist='')
+        db.session.delete(pending)
+        db.session.add(new_user)
+        db.session.flush()
+        db.session.add(SignupProfile(user_id=new_user.id, full_name=full_name, mobile=mobile, terms_version='2026-12-06-v1', accepted_at=accepted_at))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Signup database error')
+        return page('Unable to create account. Please try again.', email, True, 503)
+
+    establish_device_login(new_user)
+    return resume_account(new_user, chosen_plan)
 
 @app.route("/login", methods=["GET", "POST"])
 def login_page():
+    user = current_user()
+    if user: return resume_account(user, request.args.get("plan"))
+    if request.method == "GET":
+        plan = request.args.get("plan", "")
+        if plan in PLAN_DETAILS:
+            session["selected_plan"] = plan
+        else:
+            session.pop("selected_plan", None)
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password")
@@ -2439,18 +2761,12 @@ def login_page():
             if password_match:
                 chosen_plan = session.get('selected_plan')
                 establish_device_login(user)
-                if is_admin(user):
-                    return redirect(url_for('admin_console'))
-                if active_subscription(user):
-                    return redirect(url_for('terminal_app'))
-                if access_setting('payments') and chosen_plan in PLAN_DETAILS:
-                    return redirect(url_for('checkout', plan=chosen_plan))
-                return redirect(url_for('subscription_details'))
+                return resume_account(user, chosen_plan)
             
         if not user and access_setting("payments") and not session.get("selected_plan"):
             return redirect(url_for("plans_page"))
         return render_template_string(LOGIN_PAGE_HTML, error="Invalid email or password!")
-    return render_template_string(LOGIN_PAGE_HTML)
+    return render_template_string(LOGIN_PAGE_HTML, resume=request.args.get("resume")=="1", email=request.args.get("email", ""))
 
 @app.route("/forgot-password", methods=["GET", "POST"])
 def forgot_password():
@@ -2512,9 +2828,10 @@ def reset_password():
         
     if request.method == "POST":
         new_password = request.form.get("password", "")
-        if len(new_password) < 8:
-            return render_template_string(RESET_PASSWORD_HTML, error="Password must contain at least 8 characters.")
         email = session['reset_email']
+        policy_error = password_policy_error(new_password, email, request.form.get("confirm_password", ""))
+        if policy_error:
+            return render_template_string(RESET_PASSWORD_HTML, error=policy_error), 400
         user = User.query.filter_by(email=email).first()
         
         if user:
@@ -2532,9 +2849,16 @@ def reset_password():
 # Account & Settings pages use existing User, Subscription and Payment tables.
 ACCOUNT_CSS = '<style>\n:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 0,#173b32,#081018 48%);color:#edf5fa;font:14px \'Plus Jakarta Sans\',Arial,sans-serif}a{color:inherit;text-decoration:none}.wrap{max-width:1080px;margin:auto;padding:25px 20px 70px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:34px}.logo{font-weight:800;font-size:20px}.logo b{color:#32d596}.links{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.links a{color:#bbcad3}.links a:hover{color:#ffb342}h1{font-size:34px;margin:0 0 8px}h2{font-size:18px;margin:0 0 18px}p{color:#a9bac6;line-height:1.7}.muted{color:#a9bac6}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:22px 0}.card{background:#10212b;border:1px solid #2c4652;border-radius:16px;padding:23px;margin-bottom:16px}.label{color:#9db0bc;font-size:12px}.value{font-size:25px;font-weight:800;margin:10px 0}.tag{display:inline-block;padding:6px 10px;border-radius:20px;background:#174438;color:#53e0aa;font-weight:700;font-size:12px}.tag.off{background:#493025;color:#ffc18e}.btn{display:inline-block;background:#f6aa2a;color:#111b21;border:0;border-radius:9px;padding:12px 17px;font-weight:800;cursor:pointer}.btn.secondary{background:#1a323f;color:#eaf2f5;border:1px solid #41606d}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:13px 8px;border-bottom:1px solid #2c4652}th{color:#9db0bc;font-size:12px}.table-wrap{overflow-x:auto}input{display:block;width:100%;padding:12px;background:#0b1820;color:white;border:1px solid #42606e;border-radius:9px;margin:7px 0 17px;max-width:450px}.msg{padding:13px;border-radius:9px;background:#153b30;color:#83f1c3;margin:15px 0}.msg.err{background:#46252b;color:#ffb3bd}.plan-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.plan{background:#0c1921;border:1px solid #2c4652;border-radius:12px;padding:16px}.plan strong{display:block;margin-bottom:9px}.plan .price{font-size:22px;font-weight:800;color:#ffbf60}.plan .btn{margin-top:12px;font-size:12px;text-align:center;width:100%}@media(max-width:760px){.grid{grid-template-columns:1fr}.plan-grid{grid-template-columns:repeat(2,1fr)}h1{font-size:28px}}@media(max-width:430px){.plan-grid{grid-template-columns:1fr}}</style><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet"><style>\n:root{--bg:#080d16;--panel:#101a29;--sidebar-bg:#0a101b;--border:rgba(232,183,91,.16);--primary:#f6aa2a;--text:#c3d0d8;--muted:#93a5b1;--strong-text:#eef4f7;--input-bg:#0b1420;--th-bg:#172235;--hover-bg:rgba(232,183,91,.055);color-scheme:dark}\n:root[data-theme=light]{--bg:#f4f7fb;--panel:#fff;--sidebar-bg:#fff;--border:#dbe3ec;--primary:#92590b;--text:#374151;--muted:#64748b;--strong-text:#142235;--input-bg:#fff;--th-bg:#edf2f7;--hover-bg:#f1f5f9;color-scheme:light}\n:root[data-theme=ocean]{--bg:#071c2b;--panel:#0c2b41;--sidebar-bg:#071b2b;--border:#245571;--primary:#40caff;--text:#b5d5e8;--muted:#a2bfd1;--strong-text:#effaff;--input-bg:#0a2a43;--th-bg:#0c2c45;--hover-bg:#123c5b}\n:root[data-theme=amoled]{--bg:#000;--panel:#080808;--sidebar-bg:#000;--border:#2d2d2d;--primary:#ffb342;--text:#c4c4c4;--muted:#a5a5a5;--strong-text:#f5f5f5;--input-bg:#0b0b0b;--th-bg:#080808;--hover-bg:#171717}\nbody{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105),transparent),var(--bg)!important;color:var(--text);font:14px \'Plus Jakarta Sans\',sans-serif;min-height:100vh}body:before{content:\'\';position:fixed;inset:0;pointer-events:none;background-image:linear-gradient(to right,var(--border) 1px,transparent 1px),linear-gradient(to bottom,var(--border) 1px,transparent 1px);background-size:48px 48px;opacity:.12;z-index:-1}html[data-theme] body{background:var(--bg)!important}h1,h2,h3,.value,.logo{color:var(--strong-text)}p,.muted,.label,.admin-side small{color:var(--muted)}a{color:var(--primary)}.admin-side{background:var(--sidebar-bg);border-color:var(--border)}.admin-side nav a{color:var(--muted);font-weight:600;min-height:43px;transition:all .2s}.admin-side nav a:hover,.admin-side nav a.active{background:var(--hover-bg);color:var(--primary);border-color:var(--primary);box-shadow:inset 3px 0 var(--primary)}.admin-side nav a:hover{transform:translateX(3px)}.card,section,.plan{background:var(--panel);border:1px solid var(--border);border-radius:13px;box-shadow:none;color:var(--text)}.card:hover,.plan:hover{border-color:var(--primary)}.grid .card{position:relative;overflow:hidden}.grid .card:before{content:\'\';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--primary);opacity:.55}.label,th{font-size:11px;text-transform:uppercase;color:var(--muted)}th{background:var(--th-bg)}td,th{border-color:var(--border);font-family:\'JetBrains Mono\',monospace}tr:hover td{background:var(--hover-bg)}input,select,textarea{background:var(--input-bg);color:var(--strong-text);border:1px solid var(--border);border-radius:8px;padding:10px;font:inherit}input:focus,select:focus{outline:1px solid var(--primary)}.btn,button{background:var(--primary);color:var(--bg);border:1px solid var(--primary);font-family:inherit}.btn.secondary{background:var(--input-bg);color:var(--primary);border-color:var(--border)}.links a,.plan strong{color:var(--strong-text)}.plan .price,.logo b{color:var(--primary)}.logo{font:850 19px Inter,\'Segoe UI\',Arial,sans-serif;text-shadow:none;letter-spacing:-.7px}.logo em{color:var(--primary);font-style:normal}.logo .mark{color:var(--primary);margin-right:6px;font-size:23px}.logo .sub{display:block;font-size:8px;letter-spacing:.8px;color:var(--muted);margin-top:5px}.account-layout aside a[aria-current=page]{background:var(--hover-bg)!important;color:var(--primary);box-shadow:inset 3px 0 var(--primary)}.theme-choice{border-color:var(--border)!important}.theme-choice[aria-pressed=true]{outline-color:var(--primary)!important}body:has(.admin-side) .grid{grid-template-columns:repeat(5,minmax(0,1fr))}body:has(.admin-side) .top,body:has(.admin-side) .actions{display:none}body:has(.admin-side) .wrap{padding:20px clamp(14px,2.2vw,34px) 36px} @media(max-width:1200px){body:has(.admin-side) .grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:700px){.account-layout{grid-template-columns:1fr!important}.wrap{padding:14px!important}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}\n</style><script>(function(){try{const t=localStorage.getItem(\'theme\');if([\'light\',\'ocean\',\'amoled\'].includes(t))document.documentElement.setAttribute(\'data-theme\',t);else document.documentElement.removeAttribute(\'data-theme\')}catch(e){}})();</script>'
 
-ACCOUNT_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My Account | StockFinder Pro</title>{{ css|safe }}</head><body><main class="wrap"><header class="top"><a class="logo" href="/terminal"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><nav class="links"><a href="/terminal">Screener</a><a href="/account">My Account</a><a href="/settings">Settings</a><a href="/logout">Logout</a></nav></header><h1>My Account</h1><p>Manage your StockFinder Pro membership, billing history and account access.</p><div class="grid"><section class="card"><div class="label">Membership status</div><div class="value">{{ 'Active' if is_active else 'Expired / Inactive' }}</div><span class="tag {{ '' if is_active else 'off' }}">{{ 'Access enabled' if is_active else 'Renew to access screener' }}</span></section><section class="card"><div class="label">Current plan</div><div class="value">{{ plan_name }}</div><div class="muted">{{ plan_price }}</div></section><section class="card"><div class="label">Time remaining</div><div class="value">{{ days_left }} days</div><div class="muted">Expires: {{ expiry }}</div></section></div><section class="card"><h2>Profile & Membership</h2><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">{% for label,href,subtitle in navigation %}<a class="plan" href="{{ href }}" style="display:block"><strong>{{ label }} →</strong><span class="muted">{{ subtitle }}</span></a>{% endfor %}</div></section><section class="card"><h2>Account details</h2><p><b>Registered email:</b> {{ email }}</p><p><b>Member since:</b> {{ joined }}</p><div class="actions"><a class="btn secondary" href="/settings">Account Settings</a><a class="btn secondary" href="/terminal">Open Screener</a></div></section><section class="card"><h2>Subscription plans</h2><p>Renew or extend your membership. A verified payment extends the current expiry date when your plan is still active.</p><div class="plan-grid">{% for key, item in plans.items() %}<div class="plan"><strong>{{ item.name }}</strong><div class="price">₹{{ item.price }}</div><div class="muted">{{ item.duration }}</div><a class="btn" href="/checkout?plan={{ key }}&renew=1">{{ 'Extend plan' if is_active else 'Choose plan' }}</a></div>{% endfor %}</div></section><section class="card"><h2>Payment history</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Amount</th><th>Status</th><th>Payment ID</th></tr></thead><tbody>{% for p in payments %}<tr><td>{{ p.created_at.strftime('%d %b %Y') if p.created_at else '—' }}</td><td>{{ p.plan|title }}</td><td>₹{{ '%.2f'|format(p.amount_paise/100) }}</td><td>{{ p.status|title }}</td><td>{{ p.payment_id or '—' }}</td></tr>{% else %}<tr><td colspan="5">No payment records yet.</td></tr>{% endfor %}</tbody></table></div></section><p>Need help? {% if support_email %}<a href="mailto:{{ support_email }}">{{ support_email }}</a>{% else %}Contact platform support.{% endif %} Never share your password or OTP.</p></main></body></html>"""
+ACCOUNT_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My Account | StockFinder Pro</title>{{ css|safe }}</head><body><main class="wrap"><header class="top"><a class="logo" href="/terminal"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><nav class="links"><a href="/terminal">Screener</a><a href="/account">My Account</a><a href="/settings">Settings</a><a href="/logout">Logout</a></nav></header><h1>My Account</h1><p>Manage your StockFinder Pro membership, billing history and account access.</p><div class="grid"><section class="card"><div class="label">Membership status</div><div class="value">{{ 'Active' if is_active else 'Expired / Inactive' }}</div><span class="tag {{ '' if is_active else 'off' }}">{{ 'Access enabled' if is_active else 'Renew to access screener' }}</span></section><section class="card"><div class="label">Current plan</div><div class="value">{{ plan_name }}</div><div class="muted">{{ plan_price }}</div></section><section class="card"><div class="label">Time remaining</div><div class="value">{{ days_left }} days</div><div class="muted">Expires: {{ expiry }}</div></section></div><section class="card"><h2>Profile & Membership</h2><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">{% for label,href,subtitle in navigation %}<a class="plan" href="{{ href }}" style="display:block"><strong>{{ label }} →</strong><span class="muted">{{ subtitle }}</span></a>{% endfor %}</div></section><section class="card"><h2>Account details</h2><p><b>Registered email:</b> {{ email }}</p><p><b>Member since:</b> {{ joined }}</p><div class="actions"><a class="btn secondary" href="/settings">Account Settings</a><a class="btn secondary" href="/terminal">Open Screener</a></div></section><section class="card"><h2>Subscription plans</h2><p>Renew or extend your membership. A verified payment extends the current expiry date when your plan is still active.</p><div class="plan-grid">{% for key, item in plans.items() %}<div class="plan"><strong>{{ item.name }}</strong><div class="price">₹{{ item.price }}</div><div class="muted">{{ item.duration }}</div><a class="btn" href="/checkout?plan={{ key }}&renew=1">{{ 'Extend plan' if is_active else 'Choose plan' }}</a></div>{% endfor %}</div></section><section class="card"><h2>Payment history</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Amount</th><th>Status</th><th>Payment ID</th></tr></thead><tbody>{% for p in payments %}<tr><td>{{ p.created_at.strftime('%d %b %Y') if p.created_at else '—' }}</td><td>{{ p.plan|title }}</td><td>₹{{ '%.2f'|format(p.amount_paise/100) }}</td><td>{{ p.status|title }}</td><td>{{ p.payment_id or '—' }}</td></tr>{% else %}<tr><td colspan="5">No payment records yet.</td></tr>{% endfor %}</tbody></table></div></section><p>Need help? {% if support_email %}<a href="mailto:{{ support_email }}">{{ support_email }}</a>{% else %}Contact platform support.{% endif %} Never share your password or OTP.</p></main></body></html>"""
 
-SETTINGS_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Settings | StockFinder Pro</title>{{ css|safe }}</head><body><main class="wrap"><header class="top"><a class="logo" href="/terminal"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><nav class="links"><a href="/terminal">Screener</a><a href="/account">My Account</a><a href="/settings">Settings</a><a href="/logout">Logout</a></nav></header><h1>Account Settings</h1><p>Update your password and review account preferences.</p>{% if message %}<div class="msg {{ 'err' if error else '' }}">{{ message }}</div>{% endif %}<section class="card"><h2>Settings Options</h2><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">{% for label,href,subtitle in navigation %}<a class="plan" href="{{ href }}" style="display:block"><strong>{{ label }} →</strong><span class="muted">{{ subtitle }}</span></a>{% endfor %}</div></section><section class="card"><h2>Security · Change password</h2><form method="post" action="/settings"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Current password<input type="password" name="current_password" autocomplete="current-password" required></label><label>New password (minimum 8 characters)<input type="password" name="new_password" autocomplete="new-password" minlength="8" required></label><label>Confirm new password<input type="password" name="confirm_password" autocomplete="new-password" minlength="8" required></label><button class="btn" type="submit">Update Password</button></form></section></main></body></html>"""
+SETTINGS_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Settings | StockFinder Pro</title>{{ css|safe }}</head><body><main class="wrap"><header class="top"><a class="logo" href="/terminal"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><nav class="links"><a href="/terminal">Screener</a><a href="/account">My Account</a><a href="/settings">Settings</a><a href="/logout">Logout</a></nav></header><h1>Account Settings</h1><p>Update your password and review account preferences.</p>{% if message %}<div class="msg {{ 'err' if error else '' }}">{{ message }}</div>{% endif %}<section class="card"><h2>Settings Options</h2><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">{% for label,href,subtitle in navigation %}<a class="plan" href="{{ href }}" style="display:block"><strong>{{ label }} →</strong><span class="muted">{{ subtitle }}</span></a>{% endfor %}</div></section><section class="card"><h2>Security · Change password</h2><form method="post" action="/settings"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Current password<input type="password" name="current_password" autocomplete="current-password" required></label><label>New password<input type="password" name="new_password" data-sfp-new-password autocomplete="new-password" minlength="8" maxlength="128" required></label><div class="sfp-pw-guide" style="font-size:12px;line-height:1.8;color:#aebbc9;margin:8px 0 14px">
+<div id="sfp-pw-status" aria-live="polite">Use at least 8 characters.</div>
+<label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input id="sfp-pw-show" type="checkbox" style="width:auto!important;min-height:0!important;height:auto"> Show passwords</label>
+</div><label>Confirm new password<input type="password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="128" required></label><button class="btn" type="submit">Update Password</button></form></section></main><script>(function(){
+const p=document.querySelector('[data-sfp-new-password]'), c=document.querySelector('[name="confirm_password"]');
+if(!p||!c)return; const f=p.form, e=null, status=document.getElementById('sfp-pw-status');
+function update(){const v=p.value,f=v.toLowerCase(),local=e?e.value.split('@')[0].toLowerCase():'';const n=Array.from(v).length;const ok=n>=8&&n<=128&&new Set(f).size>=6&&!['password','qwerty','123456','stockfinder','letmein','admin123','welcome123'].some(x=>f.includes(x))&&!(local.length>=3&&f.includes(local));status.textContent=!v?'Use at least 8 characters.':ok?'✓ Secure password':'Weak password — choose a longer, less predictable password.';status.style.color=!v?'#93a5b1':ok?'#40dc98':'#f38d95';c.setCustomValidity(c.value===v?'':'Passwords do not match.');}
+p.addEventListener('input',update);c.addEventListener('input',update);f.addEventListener('submit',update);document.getElementById('sfp-pw-show').addEventListener('change',e=>{p.type=c.type=e.target.checked?'text':'password';});update();})();</script></body></html>"""
 
 # All account navigation is server-side and restricted to the authenticated user.
 PROFILE_NAV = [
@@ -2549,7 +2873,7 @@ SETTINGS_NAV = [
     ('Notifications','/settings/notifications','Reminder preferences'),
 ]
 ACCOUNT_NAV = PROFILE_NAV + SETTINGS_NAV
-ACCOUNT_DETAIL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }} | StockFinder Pro</title>{{ css|safe }}</head><body><main class="wrap"><header class="top"><a class="logo" href="/terminal"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><nav class="links"><a href="/terminal">Screener</a><a href="/account">Account</a><a href="/settings">Settings</a><a href="/logout">Logout</a></nav></header><h1>{{ title }}</h1><p>{{ description }}</p><div style="display:grid;grid-template-columns:minmax(190px,240px) minmax(0,1fr);gap:20px;align-items:start" class="account-layout"><aside class="card" style="padding:12px">{% for label,href,subtitle in navigation %}<a href="{{ href }}" {% if href==current_path %}aria-current="page"{% endif %} style="display:block;padding:13px;border-radius:9px;margin-bottom:4px;background:transparent"><b>{{ label }}</b><div class="muted" style="font-size:11px;margin-top:4px">{{ subtitle }}</div></a>{% endfor %}</aside><section class="card" style="min-width:0">{% if message %}<div class="msg {{ 'err' if error else '' }}">{{ message }}</div>{% endif %}{{ content|safe }}</section></div><p class="muted">Your account data is private. Never share your password or OTP.</p></main><style>@media(max-width:700px){.account-layout{grid-template-columns:1fr!important}}</style></body></html>"""
+ACCOUNT_DETAIL_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }} | StockFinder Pro</title>{{ css|safe }}</head><body><main class="wrap"><header class="top"><a class="logo" href="/terminal"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><nav class="links"><a href="/terminal">Screener</a><a href="/account">Account</a><a href="/settings">Settings</a><a href="/logout">Logout</a></nav></header><h1>{{ title }}</h1><p>{{ description }}</p><div style="display:grid;grid-template-columns:minmax(190px,240px) minmax(0,1fr);gap:20px;align-items:start" class="account-layout"><aside class="card" style="padding:12px">{% for label,href,subtitle in navigation %}<a href="{{ href }}" {% if href==current_path %}aria-current="page"{% endif %} style="display:block;padding:13px;border-radius:9px;margin-bottom:4px;background:transparent"><b>{{ label }}</b><div class="muted" style="font-size:11px;margin-top:4px">{{ subtitle }}</div></a>{% endfor %}</aside><section class="card" style="min-width:0">{% if message %}<div class="msg {{ 'err' if error else '' }}">{{ message }}</div>{% endif %}{{ content|safe }}</section></div><p class="muted">Your account data is private. Never share your password or OTP.</p></main><style>@media(max-width:700px){.account-layout{grid-template-columns:1fr!important}}</style></body></html>"""
 
 def _detail_page(title, description, content, **kwargs):
     return render_template_string(ACCOUNT_DETAIL_HTML, title=title, description=description,
@@ -2575,7 +2899,7 @@ def subscription_details():
     now = datetime.utcnow()
     days = max(0,__import__('math').ceil((sub.expires_at-now).total_seconds()/86400)) if sub else 0
     return _detail_page('My Subscription','Plan validity and renewal options.',
-        '<h2>Membership</h2><p><b>Email:</b> {{ email }}</p>{% if status == \'Expired\' %}<p role="alert" style="color:#f59e0b">Your subscription has expired. Please renew your plan to reopen the screener.</p>{% elif status == \'Not subscribed\' %}<p>Choose a subscription to access the screener.</p>{% endif %}<p><b>Current plan:</b> {{ plan }}</p><p><b>Status:</b> {{ status }}</p><p><b>Days remaining:</b> {{ days }}</p><p><b>Expiry (IST):</b> {{ expiry }}</p><h2>Renew or extend</h2><div class="plan-grid">{% for key,plan in plans.items() %}<div class="plan"><strong>{{ key|title }}</strong><div class="price">₹{{ plan }}</div><a class="btn" href="/checkout?plan={{ key }}&renew=1">Choose plan</a></div>{% endfor %}</div>',
+        '<h2>Membership</h2><p><b>Email:</b> {{ email }}</p>{% if status == \'Expired\' %}<p role="alert" style="color:#f59e0b">Your subscription has expired. Please renew your plan to reopen the screener.</p>{% elif status == \'Not subscribed\' %}<p>Choose a subscription to access the screener.</p>{% endif %}<div class="membership-grid"><div><small>Current plan</small><b>{{ plan }}</b></div><div><small>Status</small><b>{{ status }}</b></div><div><small>Days remaining</small><b>{{ days }}</b></div><div><small>Expiry (IST)</small><b>{{ expiry }}</b></div></div><h2>{{ "Choose your plan" if status == "Not subscribed" else "Renew or extend" }}</h2><div class="plan-grid">{% for key,plan in plans.items() %}<div class="plan"><strong>{{ "Half-Yearly" if key == "halfyearly" else key|title }}</strong><div class="price">₹{{ plan }}</div><p>{{ {"monthly":"1 month","quarterly":"3 months","halfyearly":"6 months","yearly":"12 months"}[key] }} access</p><a class="btn" href="/checkout?plan={{ key }}&renew=1">Choose plan</a></div>{% endfor %}</div>',
         email=user.email, plan=sub.plan.title() if sub else 'None', status=('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed',
         days=days, expiry=sub.expires_at.replace(tzinfo=timezone.utc).astimezone(pytz.timezone('Asia/Kolkata')).strftime('%d %b %Y %H:%M') if sub else '—',
         plans={'monthly':'999','quarterly':'1,499','halfyearly':'2,999','yearly':'4,999'})
@@ -2685,10 +3009,8 @@ def settings_page():
             message, error = 'Invalid form session. Reload and retry.', True
         elif not check_password_hash(user.password, current):
             message, error = 'Current password is incorrect.', True
-        elif len(new) < 8 or len(new) > 128:
-            message, error = 'New password must contain 8–128 characters.', True
-        elif new != confirm:
-            message, error = 'New passwords do not match.', True
+        elif (policy_error := password_policy_error(new, user.email, confirm)):
+            message, error = policy_error, True
         elif new == current:
             message, error = 'Choose a different password.', True
         else:
@@ -2857,7 +3179,24 @@ def terminal_app():
         from markupsafe import escape
         expiry = sub.expires_at.replace(tzinfo=timezone.utc).astimezone(pytz.timezone('Asia/Kolkata')).strftime('%d %b %Y, %I:%M %p IST')
         remaining = max(0, math.ceil((sub.expires_at-datetime.utcnow()).total_seconds()/86400))
-        banner = '<div id="sfp-membership" style="position:fixed;bottom:12px;right:12px;z-index:9999;background:#10232b;color:#e6f4ef;padding:10px 14px;border:1px solid #30b88a;border-radius:10px;font:12px system-ui;max-width:calc(100vw - 24px)">' + str(escape(user.email)) + ' · ' + str(escape(sub.plan.title())) + ' · ' + str(remaining) + ' days left<br>Expires: ' + expiry + ' · <a style="color:#53e6b1" href="/account/subscription">Manage plan</a> <button aria-label="Close" onclick="this.parentNode.hidden=true">×</button></div>'
+        membership_css = """<style>
+#sfp-membership{position:fixed;bottom:16px;right:16px;z-index:9999;box-sizing:border-box;width:390px;max-width:calc(100vw - 32px);padding:16px 54px 15px 17px;background:var(--panel,#10232b);color:var(--strong-text,#e6f4ef);border:1px solid var(--primary,#f39c12);border-radius:14px;box-shadow:0 8px 30px #0006,0 0 18px rgba(243,156,18,.12);font:500 14px/1.5 'Plus Jakarta Sans',system-ui,sans-serif;overflow-wrap:anywhere;}
+#sfp-membership[hidden]{display:none!important}
+#sfp-membership .sfp-email{font-weight:700;font-size:14px;margin-bottom:4px}
+#sfp-membership .sfp-meta{color:var(--text,#a9bbc7);font-size:13px}
+#sfp-membership .sfp-manage{display:inline-flex;align-items:center;min-height:44px;margin-top:8px;padding:8px 13px;border:1px solid var(--primary,#f39c12);border-radius:8px;color:var(--primary,#f39c12);text-decoration:none;font-weight:700;transition:background .18s,color .18s,transform .18s,box-shadow .18s;}
+#sfp-membership .sfp-close{position:absolute;top:7px;right:7px;width:44px;height:44px;display:grid;place-items:center;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--strong-text,#e6f4ef);font:500 26px/1 system-ui;cursor:pointer;transition:transform .18s,background .18s,color .18s,border-color .18s;}
+#sfp-membership .sfp-manage:hover,#sfp-membership .sfp-manage:focus-visible,#sfp-membership .sfp-manage:active{background:var(--primary,#f39c12);color:#080b11;box-shadow:0 0 14px rgba(243,156,18,.28);transform:translateY(-1px)}
+#sfp-membership .sfp-close:hover,#sfp-membership .sfp-close:focus-visible,#sfp-membership .sfp-close:active{transform:scale(1.12);background:rgba(231,76,60,.16);color:#ff8075;border-color:rgba(231,76,60,.55)}
+@media(max-width:1024px){#sfp-membership{bottom:calc(76px + env(safe-area-inset-bottom,0px));right:12px;max-width:calc(100vw - 24px)}}
+@media(prefers-reduced-motion:reduce){#sfp-membership .sfp-manage,#sfp-membership .sfp-close{transition:none;transform:none}}
+</style>"""
+        banner = (membership_css + '<aside id="sfp-membership" aria-label="Subscription status">'
+                  '<button type="button" class="sfp-close" aria-label="Close subscription notification" onclick="this.closest(\'#sfp-membership\').hidden=true">×</button>'
+                  '<div class="sfp-email">' + str(escape(user.email)) + '</div>'
+                  '<div>' + str(escape(sub.plan.title())) + ' · ' + str(remaining) + ' days left</div>'
+                  '<div class="sfp-meta">Expires: ' + expiry + '</div>'
+                  '<a class="sfp-manage" href="/account/subscription">Manage plan</a></aside>')
         script = "<script>setTimeout(function(){location.replace('/account/subscription')}," + str(min(2147483647,max(0,int((sub.expires_at-datetime.utcnow()).total_seconds()*1000)))) + ");</script>" if (sub.expires_at-datetime.utcnow()).total_seconds() < 2147483 else ''
         html = Path(basedir, 'index.html').read_text(encoding='utf-8')
         return html.replace('</body>', banner + script + '</body>', 1) if '</body>' in html else html + banner + script
@@ -2871,10 +3210,45 @@ def logout():
     response.headers['Pragma'] = 'no-cache'
     return response
 
+
+SHARED_PAGE_THEME = '\n<style id="sfp-shared-theme">\n@import url(\'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap\');\n:root{--sf-bg:#05080d;--sf-panel:#0d121b;--sf-text:#94a3b8;--sf-strong:#f1f5f9;--sf-gold:#f39c12;--sf-border:#f39c122e;--sf-input:#080b11;--sf-hover:#f39c1210;color-scheme:dark}\nhtml[data-theme=light]{--sf-bg:#f3f4f6;--sf-panel:#fff;--sf-text:#475569;--sf-strong:#111827;--sf-gold:#b45309;--sf-border:#d5d9df;--sf-input:#f8fafc;--sf-hover:#f59e0b12;color-scheme:light}\nhtml[data-theme=ocean]{--sf-bg:#061e32;--sf-panel:#0d2d47;--sf-text:#b5d5e8;--sf-strong:#edfaff;--sf-gold:#44c9ff;--sf-border:#216389;--sf-input:#0a2a43;--sf-hover:#123c5b}\nhtml[data-theme=amoled]{--sf-bg:#000;--sf-panel:#090909;--sf-text:#c4c4c4;--sf-strong:#fff;--sf-gold:#bfc5ce;--sf-border:#303030;--sf-input:#0b0b0b;--sf-hover:#171717}\nbody{min-height:100dvh!important;background:radial-gradient(ellipse at 85% 8%,rgba(171,105,16,.12),transparent 48%),radial-gradient(ellipse at 15% 85%,rgba(115,76,20,.08),transparent 55%),var(--sf-bg)!important;color:var(--sf-text)!important;font-family:\'Plus Jakarta Sans\',sans-serif!important;position:relative;isolation:isolate}\nbody::before{content:\'\';position:fixed;inset:0;z-index:-1;pointer-events:none;background-image:linear-gradient(to right,#f39c1209 1px,transparent 1px),linear-gradient(to bottom,#f39c1209 1px,transparent 1px);background-size:48px 48px;mask-image:none}\nbody::after{content:\'\';position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(420px circle at var(--sf-x,50%) var(--sf-y,30%),#f39c120c,transparent 75%)}\nhtml:not([data-theme=dark])[data-theme] body{background-color:var(--sf-bg)!important}\n.card,.plan,.hero,.topbar,.login-card,.signup-card,.reset-card,.otp-card,.forgot-card,body.sfp-auth main{background:var(--sf-panel)!important;border:1px solid var(--sf-border)!important;box-shadow:0 16px 44px #0003!important;transition:border-color .22s,box-shadow .22s,transform .22s}\n.card:hover,.plan:hover,.hero:hover{border-color:var(--sf-gold)!important;box-shadow:0 0 24px #f39c1212!important}\n.plan:hover{transform:translateY(-3px)}\nh1,h2,h3,strong,.value,.logo,.brand-signup{color:var(--sf-strong)!important}p,.muted,.fine,.sub,.label,.meta,.footer-note,.card p{color:var(--sf-text)!important}a,.logo em,.logo .mark,.brand-pro,.brand-signup span,.price{color:var(--sf-gold)!important}a:hover{text-shadow:0 0 14px #f39c1244}\ninput:not([type=checkbox]):not([type=hidden]),select{background:var(--sf-input)!important;color:var(--sf-strong)!important;border:1px solid var(--sf-border)!important}input:focus,select:focus{border-color:var(--sf-gold)!important;box-shadow:0 0 0 3px #f39c121c!important}\n.btn:not(.secondary),.primary,.btn-login,.nav-link.active,#pay{background:linear-gradient(180deg,#ffc45c,#f39c12)!important;color:#101820!important;border:1px solid #ffc45c!important;box-shadow:0 5px 18px #f39c121c;transition:transform .2s,box-shadow .2s}\n.btn:hover,.primary:hover,.btn-login:hover,#pay:hover{transform:translateY(-2px);box-shadow:0 6px 24px #f39c1238}\n.btn.secondary,.nav-link,.links a{color:var(--sf-text)!important}.nav-link.active{color:#101820!important}.links a:hover,.nav-link:hover{color:var(--sf-gold)!important;background:var(--sf-hover)}\nbody.sfp-account .wrap,body.sfp-policy .shell{width:100%;max-width:1680px!important;margin:0 auto!important;padding:26px clamp(16px,3vw,48px) 32px!important;min-height:100dvh}\nbody.sfp-account .top{padding:16px 20px;background:var(--sf-panel);border:1px solid var(--sf-border);border-radius:12px;margin-bottom:30px!important}body.sfp-account .links a{padding:9px 13px;border-radius:8px}\nbody.sfp-account .account-layout{grid-template-columns:minmax(220px,260px) minmax(0,1fr)!important;gap:22px!important;align-items:stretch!important}body.sfp-account .account-layout>aside{align-self:start;position:sticky;top:20px}body.sfp-account .account-layout>section{padding:clamp(20px,3vw,36px)!important}body.sfp-account aside a:hover,body.sfp-account aside a[aria-current=page]{background:var(--sf-hover)!important;border-left:3px solid var(--sf-gold);color:var(--sf-gold)!important}body.sfp-account .plan-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}body.sfp-account .plan{padding:22px 16px!important;min-width:0}body.sfp-account .plan .price{font:700 clamp(20px,2vw,30px) \'JetBrains Mono\',monospace;margin:16px 0}body.sfp-account .plan .btn{padding:14px 8px!important}body.sfp-account .membership-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:22px 0 30px}body.sfp-account .membership-grid>div{padding:16px;background:var(--sf-input);border:1px solid var(--sf-border);border-radius:10px;overflow-wrap:anywhere}body.sfp-account .membership-grid small{display:block;margin-bottom:8px;color:var(--sf-text)}body.sfp-account .membership-grid b{color:var(--sf-strong);font-size:17px}\nbody.sfp-policy .content{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}body.sfp-policy .card{padding:26px!important}body.sfp-policy .hero{padding:30px!important}body.sfp-policy .support a{background:var(--sf-hover)!important;border-color:var(--sf-border)!important;color:var(--sf-gold)!important}\nbody.sfp-auth{height:auto!important;min-height:100dvh!important}body.sfp-auth main{max-width:480px;width:100%;margin:auto}body.sfp-auth nav{background:var(--sf-input)!important;border-color:var(--sf-border)!important}body.sfp-auth nav a.active{background:var(--sf-hover)!important;color:var(--sf-gold)!important}\n@media(max-width:1000px){body.sfp-account .plan-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@media(max-width:720px){body.sfp-account .account-layout,body.sfp-policy .content{grid-template-columns:1fr!important}body.sfp-account .account-layout>aside{position:static}body.sfp-account .top{padding:12px!important}body.sfp-account .links{gap:4px}body.sfp-account .links a{padding:8px}body.sfp-account .membership-grid{gap:8px}body.sfp-account .membership-grid>div{padding:12px}body.sfp-account .plan{padding:14px 10px!important}body.sfp-policy .card{padding:18px!important}}\n@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}\n</style><script>try{const t=localStorage.getItem(\'theme\');if([\'dark\',\'light\',\'ocean\',\'amoled\'].includes(t))document.documentElement.setAttribute(\'data-theme\',t)}catch(e){};document.addEventListener(\'pointermove\',e=>{document.documentElement.style.setProperty(\'--sf-x\',e.clientX+\'px\');document.documentElement.style.setProperty(\'--sf-y\',e.clientY+\'px\')},{passive:true});</script>\n<style id="sfp-master-theme">\n@import url(\'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap\');\nhtml:root{--sf-bg:#05080d;--sf-panel:#111925;--sf-input:#080b11;--sf-text:#94a3b8;--sf-strong:#f1f5f9;--sf-gold:#f39c12;--sf-border:rgba(243,156,18,.18);--sf-hover:rgba(243,156,18,.08);--sf-side:#06090f;--sf-head:#161e2b;--sf-bg-image:radial-gradient(ellipse at 85% 8%,rgba(171,105,16,.10),transparent 42%),radial-gradient(ellipse at 15% 85%,rgba(115,76,20,.055),transparent 48%);color-scheme:dark}\nhtml:root[data-theme=light]{--sf-bg:#f3f4f6;--sf-panel:#fff;--sf-input:#f8fafc;--sf-text:#475569;--sf-strong:#111827;--sf-gold:#b45309;--sf-border:#d5d9df;--sf-hover:#f59e0b12;--sf-side:#fff;--sf-head:#e5e7eb;--sf-bg-image:none;color-scheme:light}\nhtml:root[data-theme=ocean]{--sf-bg:#061e32;--sf-panel:#0d2d47;--sf-input:#0a2a43;--sf-text:#b5d5e8;--sf-strong:#edfaff;--sf-gold:#44c9ff;--sf-border:#216389;--sf-hover:#123c5b;--sf-side:#061a2b;--sf-head:#0c2c45;--sf-bg-image:none}\nhtml:root[data-theme=amoled]{--sf-bg:#000;--sf-panel:#090909;--sf-input:#0b0b0b;--sf-text:#c4c4c4;--sf-strong:#fff;--sf-gold:#bfc5ce;--sf-border:#303030;--sf-hover:#171717;--sf-side:#000;--sf-head:#080808;--sf-bg-image:none}\nhtml:root[data-theme],html:root{--bg:var(--sf-bg)!important;--panel:var(--sf-panel)!important;--card:var(--sf-panel)!important;--border:var(--sf-border)!important;--line:var(--sf-border)!important;--primary:var(--sf-gold)!important;--gold:var(--sf-gold)!important;--text:var(--sf-text)!important;--muted:var(--sf-text)!important;--strong-text:var(--sf-strong)!important;--input-bg:var(--sf-input)!important;--hover-bg:var(--sf-hover)!important;--sidebar-bg:var(--sf-side)!important;--th-bg:var(--sf-head)!important;--glass-border:1px solid var(--sf-border)!important}\nhtml body{background:var(--sf-bg-image),var(--sf-bg)!important;color:var(--sf-text)!important;font-family:\'Plus Jakarta Sans\',sans-serif!important;isolation:isolate;min-height:100dvh}\nhtml body::before{content:\'\';position:fixed;inset:0;pointer-events:none;z-index:-1;opacity:1;background-image:linear-gradient(to right,rgba(243,156,18,.025) 1px,transparent 1px),linear-gradient(to bottom,rgba(243,156,18,.025) 1px,transparent 1px);background-size:48px 48px;animation:sfp-master-grid 32s linear infinite}\n@keyframes sfp-master-grid{to{background-position:48px 48px}}\nhtml body::after{content:\'\';position:fixed;inset:0;pointer-events:none;z-index:-1;background:radial-gradient(420px circle at var(--sfp-mx,50%) var(--sfp-my,40%),rgba(243,156,18,.075),transparent 75%)}\nbody.sfp-auth{padding:24px 12px!important;min-height:100dvh!important;display:grid!important;place-items:center!important}body.sfp-auth main,body.sfp-auth .login-card,body.sfp-auth .reset-card,body.sfp-auth .otp-card,body.sfp-auth .forgot-card{width:min(100%,480px)!important;margin:auto!important;padding:clamp(20px,4vw,30px)!important;border-radius:16px!important}\nbody[class*="sfp-"] :is(.card,.plan,.login-card,.reset-card,.otp-card,.forgot-card,.hero,.topbar),body.sfp-auth main,body.sfp-admin section,body.sfp-account aside{background:var(--sf-panel)!important;border-color:var(--sf-border)!important;box-shadow:0 16px 40px #0003!important}\nbody.sfp-admin .admin-side,body.sfp-landing .header,body.sfp-landing .nav.open{background:var(--sf-side)!important;border-color:var(--sf-border)!important}\nbody[class*="sfp-"] :is(h1,h2,h3,strong,label,.logo,.brand,.brand-signup){color:var(--sf-strong)!important}body[class*="sfp-"] :is(.fine,.muted,.sub,.lead,.label,.meta){color:var(--sf-text)!important}\nbody[class*="sfp-"] :is(.brand-signup span,.brand em,.logo em,.brand-pro,.sfp-brand-mark,.sfp-brand-name em,.price,.mark){color:var(--sf-gold)!important}\nbody[class*="sfp-"] :is(input:not([type=checkbox]):not([type=hidden]),select,textarea){background:var(--sf-input)!important;color:var(--sf-strong)!important;border:1px solid var(--sf-border)!important}\nbody[class*="sfp-"] :is(input,select,textarea):focus{border-color:var(--sf-gold)!important;outline:1px solid var(--sf-gold);box-shadow:0 0 12px var(--sf-hover)!important}\nbody[class*="sfp-"] :is(.primary,.btn-login,.btn.gold,.btn:not(.secondary),#pay){background:var(--sf-gold)!important;color:#101820!important;border:1px solid var(--sf-gold)!important;transition:transform .2s,box-shadow .2s}\nbody[class*="sfp-"] :is(.primary,.btn-login,.btn,#pay):hover{transform:translateY(-2px);box-shadow:0 0 22px var(--sf-border)!important}\nbody[class*="sfp-"] :is(.card,.plan,.feature,.step,.help):hover,body.sfp-auth main:hover{border-color:var(--sf-gold)!important;box-shadow:0 0 22px var(--sf-hover)!important}\nbody.sfp-auth nav a,body.sfp-admin .admin-side nav a{color:var(--sf-text)!important}body.sfp-auth nav a.active,body.sfp-auth nav a:hover,body.sfp-admin .admin-side nav a.active,body.sfp-admin .admin-side nav a:hover{background:var(--sf-hover)!important;color:var(--sf-gold)!important;border-color:var(--sf-gold)!important}\nbody.sfp-admin th{background:var(--sf-head)!important}body.sfp-admin td,body.sfp-admin th{border-color:var(--sf-border)!important}body.sfp-admin tr:hover td{background:var(--sf-hover)!important}\nbody.sfp-landing :is(.feature,.step,.help,.plan,.preview,.terminal-pro,.faq-list details,.strip,.terminal-bar,.terminal-chart,.terminal-watch,.terminal-toolbar>span,.showcase-metrics>div,.showcase-chart,.showcase-side,.preview-foot div){background:var(--sf-panel)!important;border-color:var(--sf-border)!important;color:var(--sf-strong)}body.sfp-landing .hero{background:transparent!important;border-color:var(--sf-border)!important;box-shadow:none!important}body.sfp-landing :is(.terminal-plot,.chart,.showcase-plot){background-color:var(--sf-input)!important}body.sfp-landing :is(.terminal-tabs,.terminal-footer,.terminal-chart-head,.watch-row,section.block,.strip span){border-color:var(--sf-border)!important}body.sfp-landing .plan.popular{border-color:var(--sf-gold)!important}body.sfp-landing .wrap{width:min(1440px,calc(100% - 48px))}body.sfp-landing .footnav a:hover{color:var(--sf-gold)}\nbody.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!important;letter-spacing:-.6px!important;font-weight:800!important;color:var(--sf-strong)!important;text-decoration:none}body.sfp-auth .sfp-auth-logo span{color:var(--sf-gold)!important}\n@media(max-width:700px){html body::after{display:none}body.sfp-landing .wrap{width:calc(100% - 30px)}body.sfp-auth{padding:14px 12px!important}}\n@media(prefers-reduced-motion:reduce){html body::before{animation:none!important}body[class*="sfp-"] *{transition:none!important}}\n</style><script>(function(){try{const t=localStorage.getItem(\'theme\');if([\'dark\',\'light\',\'ocean\',\'amoled\'].includes(t))document.documentElement.setAttribute(\'data-theme\',t)}catch(e){};document.addEventListener(\'pointermove\',function(e){document.documentElement.style.setProperty(\'--sfp-mx\',e.clientX+\'px\');document.documentElement.style.setProperty(\'--sfp-my\',e.clientY+\'px\')},{passive:true});})();</script>'
+
+AUTH_PREMIUM_CSS = '<style id="sfp-auth-premium">\nhtml body.sfp-auth{display:grid!important;grid-template-columns:minmax(0,1fr)!important;align-items:center!important;justify-items:center!important;padding:32px 18px!important;min-height:100vh!important;min-height:100dvh!important;overflow-x:hidden;}\nhtml body.sfp-auth > :is(.card,.login-card,main,.forgot-card,.otp-card,.reset-card){box-sizing:border-box!important;width:100%!important;max-width:500px!important;min-width:0!important;margin:auto!important;padding:clamp(24px,4vw,42px)!important;border-radius:22px!important;background:var(--sf-panel)!important;border:1px solid var(--sf-border)!important;box-shadow:0 24px 85px #0005,0 0 45px var(--sf-hover)!important;position:relative;z-index:1;}\nhtml body.sfp-auth > :is(.card,.login-card,main):hover{border-color:var(--sf-gold)!important;box-shadow:0 24px 85px #0005,0 0 35px var(--sf-border)!important}\n.sfp-auth .brand{font-size:26px!important;line-height:1.25;text-transform:none!important;margin-bottom:14px!important;letter-spacing:-.8px!important}.sfp-auth .brand:before{display:none!important}.sfp-auth .auth-mark{display:block;text-align:center;font-size:22px;font-weight:800;margin:0 0 24px;color:var(--sf-strong)!important;text-decoration:none}.sfp-auth .auth-mark span{color:var(--sf-gold)}.sfp-auth .auth-intro{text-align:center;font-size:14px;line-height:1.65;margin-bottom:25px}.sfp-auth label{font-size:13px!important;text-transform:none!important}.sfp-auth input:not([type=checkbox]):not([type=hidden]){min-height:50px!important;font-size:15px!important}.sfp-auth :is(.btn,.btn-login,.primary){min-height:50px!important;font-size:15px!important;cursor:pointer}.sfp-auth .back-link{font-size:13px!important;margin-top:20px!important}.sfp-auth .sfp-market-art{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:-1;isolation:isolate}.sfp-market-art svg{position:absolute;width:110%;height:100%;left:-5%;top:0;opacity:.55}.sfp-market-art .market-wave{animation:sfp-wave 18s ease-in-out infinite alternate;transform-origin:center}.sfp-market-art .market-candles{animation:sfp-candles 24s ease-in-out infinite alternate}.sfp-market-art .market-glow{position:absolute;width:55vw;height:55vw;max-width:680px;max-height:680px;left:-15%;top:-25%;background:radial-gradient(circle,var(--sf-gold),transparent 65%);opacity:.14;animation:sfp-orbit 16s ease-in-out infinite alternate}.sfp-market-art .market-glow.second{left:auto;right:-15%;top:auto;bottom:-25%;animation-direction:alternate-reverse}.sfp-market-art .market-sweep{position:absolute;inset:0;background:linear-gradient(110deg,transparent 40%,var(--sf-hover) 50%,transparent 60%);animation:sfp-sweep 12s linear infinite;transform:translateX(-100%)}\n@keyframes sfp-wave{to{transform:translateY(-35px) scale(1.06)}}@keyframes sfp-candles{to{transform:translateX(-55px)}}@keyframes sfp-orbit{to{transform:translate(22vw,12vh)}}@keyframes sfp-sweep{to{transform:translateX(100%)}}\n@media(max-width:600px){html body.sfp-auth{padding:20px 12px!important}.sfp-market-art svg{opacity:.28}.sfp-market-art .market-glow{width:100vw;height:100vw}.sfp-auth .brand{font-size:24px!important}}\n@media(prefers-reduced-motion:reduce){.sfp-market-art *{animation:none!important}}\n</style>'
+AUTH_MARKET_ART = '<canvas id="sfp-net" aria-hidden="true"></canvas><script id="sfp-market-script">(()=>{\nconst c=document.getElementById(\'sfp-net\'),g=c&&c.getContext(\'2d\');if(!g)return;\nconst motion=matchMedia(\'(prefers-reduced-motion: reduce)\');let w,h,t=0,last=0,raf=0,px=0,py=0,mx=0,my=0;\nconst noise=i=>{let n=Math.sin(i*127.1+311.7)*43758.5453;return n-Math.floor(n)};\nconst price=i=>.5+.20*Math.sin(i*.13)+.11*Math.sin(i*.29+2)+.035*Math.sin(i*1.2)+.035*(noise(i)-.5);\nfunction draw(){let theme=document.documentElement.dataset.theme,light=theme===\'light\',rgb=theme===\'ocean\'?\'65,190,250\':theme===\'amoled\'?\'205,210,220\':\'255,177,54\',col=a=>`rgba(${rgb},${a})`;g.clearRect(0,0,w,h);g.fillStyle=light?\'#edf1f6\':\'#04070d\';g.fillRect(0,0,w,h);\npx+=(mx-px)*.06;py+=(my-py)*.06;\nfor(const [x,y,r,a] of [[.13,.65,.55,.13],[.88,.32,.5,.12],[.5,.85,.45,.06]]){let q=g.createRadialGradient(w*x,h*y,0,w*x,h*y,Math.max(w,h)*r);q.addColorStop(0,col(a));q.addColorStop(1,col(0));g.fillStyle=q;g.fillRect(0,0,w,h)}\n// A luminous, layered ribbon curves behind the financial chart.\nconst ribbons=w<700?15:34;\nfor(let j=0;j<ribbons;j++){g.beginPath();for(let i=0;i<=90;i++){let x=w*i/90, u=i/90, envelope=Math.sin(Math.PI*u), y=h*(.68-.33*u+.17*Math.sin(u*6.1+t*.25)+.05*Math.sin(u*12-t*.2))+(j-ribbons/2)*h*.009*envelope+py*12; i?g.lineTo(x,y):g.moveTo(x,y)}g.strokeStyle=col(.035+.15*Math.sin(Math.PI*(j+1)/(ribbons+1)));g.lineWidth=j%7===0?1.4:.65;g.stroke()}\n// One continuous OHLC illustration; new candles enter from the right.\nlet spacing=w<700?21:32, offset=t*9, first=Math.floor(offset/spacing), shift=offset%spacing;let n=Math.ceil(w/spacing)+3;\nfor(let k=-1;k<n;k++){let i=first+k,x=k*spacing-shift+px*12, a=price(i),b=price(i+1), y=v=>h*(.82-v*.61)+py*9, yo=y(a),yc=y(b), yh=y(Math.max(a,b)+.025+noise(i+11)*.045),yl=y(Math.min(a,b)-.025-noise(i+23)*.04),bw=spacing*.39, top=Math.min(yo,yc),bh=Math.max(4,Math.abs(yo-yc)), up=b>=a, hue=up?\'45,231,177\':\'255,90,105\';g.strokeStyle=`rgba(${hue},.72)`;g.lineWidth=1;g.beginPath();g.moveTo(x,yh);g.lineTo(x,yl);g.stroke();let grad=g.createLinearGradient(x-bw/2,0,x+bw/2,0);grad.addColorStop(0,`rgba(${hue},.15)`);grad.addColorStop(.5,`rgba(${hue},.65)`);grad.addColorStop(1,`rgba(${hue},.28)`);g.fillStyle=grad;g.fillRect(x-bw/2,top,bw,bh);g.strokeRect(x-bw/2,top,bw,bh);g.fillStyle=`rgba(${hue},.18)`;g.fillRect(x+bw/2,top-3,3,bh);g.fillStyle=`rgba(${hue},.13)`;g.fillRect(x-bw/2,h*.94-(8+noise(i+40)*36),bw,8+noise(i+40)*36)}\n// Sparse moving highlights, not a second chart.\nfor(let j=0;j<(w<700?12:28);j++){let u=(noise(j+90)+t*(.008+noise(j+4)*.015))%1,x=u*w,y=h*(.68-.33*u+.17*Math.sin(u*6.1+t*.25)+.05*Math.sin(u*12-t*.2));g.fillStyle=col(.35+noise(j)*.35);g.beginPath();g.arc(x,y,1+noise(j)*1.3,0,Math.PI*2);g.fill()}\nlet v=g.createRadialGradient(w*.5,h*.49,h*.11,w*.5,h*.49,Math.max(w,h)*.63);v.addColorStop(0,light?\'rgba(237,241,246,.35)\':\'rgba(4,7,13,.38)\');v.addColorStop(.55,\'rgba(0,0,0,0)\');v.addColorStop(1,light?\'rgba(237,241,246,.18)\':\'rgba(0,0,0,.35)\');g.fillStyle=v;g.fillRect(0,0,w,h);\n}\nfunction resize(){w=innerWidth;h=innerHeight;let d=Math.min(devicePixelRatio||1,w<700?1:1.5);c.width=Math.round(w*d);c.height=Math.round(h*d);g.setTransform(d,0,0,d,0,0);draw()}\nfunction frame(now){raf=0;if(document.hidden||motion.matches)return;if(now-last>=33){t+=Math.min((now-last)/1000,.066);last=now;draw()}raf=requestAnimationFrame(frame)}\nfunction start(){if(raf)cancelAnimationFrame(raf);raf=0;last=performance.now();if(!document.hidden&&!motion.matches)raf=requestAnimationFrame(frame);else draw()}\naddEventListener(\'resize\',resize,{passive:true});addEventListener(\'pointermove\',e=>{mx=e.clientX/w-.5;my=e.clientY/h-.5},{passive:true});document.addEventListener(\'visibilitychange\',start);motion.addEventListener(\'change\',start);new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:[\'data-theme\']});resize();start();\n})();\n</script>'
+NET_EFFECT_CSS = '<style id="sfp-market-style">\nbody.sfp-auth,body.sfp-landing{isolation:isolate;position:relative}\n#sfp-net{position:fixed!important;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;display:block;background:#05080d}\nbody.sfp-auth::before,body.sfp-auth::after{display:none!important}\nbody.sfp-auth{overflow-y:auto!important;overflow-x:hidden!important}\nhtml body.sfp-auth>:is(.card,.login-card,.signup-card,main,.forgot-card,.otp-card,.reset-card){width:100%!important;max-width:520px!important;min-width:0!important;position:relative;z-index:1;background:color-mix(in srgb,var(--sf-panel) 94%,transparent)!important;box-shadow:0 24px 85px #0008,0 0 34px var(--sf-border)!important}\nbody.sfp-landing .hero{background:transparent!important}\nhtml[data-theme=light] #sfp-net{background:#f3f4f6}html[data-theme=ocean] #sfp-net{background:#061e32}html[data-theme=amoled] #sfp-net{background:#000}\n@media(max-width:600px){html body.sfp-auth{padding:20px 14px!important}html body.sfp-auth>:is(.card,.login-card,.signup-card,main,.forgot-card,.otp-card,.reset-card){padding:24px 20px!important}}\n\nhtml body.sfp-auth>:is(.card,.login-card,.signup-card,main,.forgot-card,.otp-card,.reset-card){background:color-mix(in srgb,var(--sf-panel) 85%,transparent)!important;border-color:var(--sf-border)!important;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}\n</style><style>html body.sfp-auth>:is(.card,.login-card,.signup-card,main,.forgot-card,.otp-card,.reset-card){background:color-mix(in srgb,var(--sf-panel) 88%,transparent)!important;border-color:color-mix(in srgb,var(--sf-gold) 42%,transparent)!important;box-shadow:0 24px 80px #0007,0 0 36px var(--sf-hover)!important;backdrop-filter:blur(10px)}html body.sfp-auth>:is(.card,.login-card,main):hover{border-color:var(--sf-gold)!important}</style>'
+
+@app.after_request
+def unify_secondary_page_theme(response):
+    path=request.path
+    if path == '/' and response.status_code == 200 and response.mimetype == 'text/html' and not response.is_streamed and not response.direct_passthrough:
+        html = response.get_data(as_text=True)
+        if '</head>' in html.lower() and '</body>' in html.lower() and 'id="sfp-net"' not in html:
+            html = re.sub(r'<body\s*>', '<body class="sfp-landing">', html, count=1, flags=re.I)
+            html = re.sub(r'</head>', lambda m: NET_EFFECT_CSS + m.group(0), html, count=1, flags=re.I)
+            html = re.sub(r'</body>', lambda m: AUTH_MARKET_ART + m.group(0), html, count=1, flags=re.I)
+            response.set_data(html)
+        return response
+    kind = ('account' if path in ('/account','/settings','/support') or path.startswith(('/account/','/settings/')) else 'policy' if path in ('/terms','/privacy','/refund-policy') else 'auth' if path in ('/login','/signup','/forgot-password','/verify-otp','/reset-password') else 'checkout' if path=='/checkout' else 'admin' if path=='/admin' or path.startswith('/admin/') else 'landing' if path=='/' else '')
+    if not kind or response.is_streamed or response.direct_passthrough or response.mimetype!='text/html' or 300 <= response.status_code < 400:
+        return response
+    html=response.get_data(as_text=True)
+    if '</head>' not in html.lower() or not re.search(r'<body\s*>',html,re.I): return response
+    # Append after existing style rules without changing form scripts or routes.
+    if 'id="sfp-shared-theme"' not in html:
+        html=re.sub(r'</head>',lambda m:SHARED_PAGE_THEME+m.group(0),html,count=1,flags=re.I)
+    html=re.sub(r'<body\s*>',lambda m:'<body class="sfp-'+kind+'">',html,count=1,flags=re.I)
+    if kind == 'auth':
+        html = re.sub(r'</head>', lambda m: AUTH_PREMIUM_CSS + NET_EFFECT_CSS + m.group(0), html, count=1, flags=re.I)
+        if not re.search(r'<meta[^>]+name=["\']viewport["\']', html, re.I):
+            html = re.sub(r'</head>', '<meta name="viewport" content="width=device-width,initial-scale=1">' + '</head>', html, count=1, flags=re.I)
+        html = re.sub(r'</body>', lambda m: AUTH_MARKET_ART + m.group(0), html, count=1, flags=re.I)
+    response.set_data(html)
+    return response
+
 @app.after_request
 def prevent_auth_page_caching(response):
     # Avoid restoring a previous account or login screen from mobile browser cache.
-    if request.path in ('/login', '/signup', '/logout', '/account', '/admin', '/terminal') or request.path.startswith(('/account/', '/admin/')):
+    if request.path in ('/login', '/signup', '/logout', '/account', '/admin', '/terminal', '/checkout', '/') or request.path.startswith(('/account/', '/admin/')):
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
@@ -2884,16 +3258,7 @@ def prevent_auth_page_caching(response):
 @app.before_request
 def restrict_private_access():
     path = request.path
-    if path in PARTNER_DEMO_PATHS:
-        return None  # each demo route enforces its own authorization
-    if session.get('partner_demo_id'):
-        # Deny all production routes even if public access is enabled.
-        if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/sitemap.xml', '/robots.txt', '/favicon.png'):
-            return None
-        if path.startswith('/api/'):
-            return jsonify(message='Live APIs are unavailable to demo reviewers'), 403
-        return redirect(url_for('partner_demo_page'))
-    if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout', '/sitemap.xml', '/robots.txt', '/favicon.png'):
+    if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout', '/sitemap.xml', '/robots.txt', '/favicon.png', '/terms', '/privacy', '/refund-policy'):
         return None
     if path in ('/account','/account/profile','/account/subscription','/account/billing') and is_admin(current_user()):
         return redirect(url_for('admin_console'))
@@ -2933,7 +3298,7 @@ def admin_console():
     payments = Payment.query.order_by(Payment.created_at.desc()).all()
     active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
     paid = [p for p in payments if p.status in ('paid','captured','success')]
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Demo Accounts','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Demo Accounts':'◉','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
 
 
 def end_login_session(rec, reason):
@@ -2984,7 +3349,7 @@ def admin_login_activity():
         return app.response_class(out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=login_activity.csv','Cache-Control':'no-store'})
     return render_template_string(LOGIN_ACTIVITY_HTML,css=ADMIN_CSS,rows=rows,day=selected,csrf=session['activity_csrf'],counts={r['email']:sum(x['email']==r['email'] and x['login']!='Not recorded' for x in rows) for r in rows})
 
-LOGIN_ACTIVITY_HTML = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login Activity</title>{{css|safe}}<style>.table-wrap{overflow:auto}td{max-width:320px;overflow-wrap:anywhere}table{width:100%}form{margin:12px 0}</style></head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>User Login Activity</h1><p>All times IST. Valid session does not mean currently online. Last request updates at most once per minute. Older sessions have no recorded login time.</p><form method="get"><label>Login date <input type="date" name="day" value="{{day}}"></label><button class="btn">Filter</button> <a href="/admin/login-activity">Clear</a> · <a href="{{url_for('admin_login_activity',day=day,format='csv')}}">Download CSV</a></form><section class="card"><h2>Sessions ({{rows|length}})</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Login (IST)</th><th>Last request</th><th>Logout / revoked</th><th>Device / browser</th><th>IP address</th><th>Status</th><th>Recorded logins in view</th><th>Action</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.email}}</td><td>{{r.login}}</td><td>{{r.seen}}</td><td>{{r.end}} {{r.reason}}</td><td>{{r.device}}</td><td>{{r.ip}}</td><td>{{r.status}}</td><td>{{counts[r.email]}}</td><td>{% if r.can_revoke %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="session_id" value="{{r.id}}"><button class="btn secondary">Force logout</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="9">No sessions found</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>"""
+LOGIN_ACTIVITY_HTML = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login Activity</title>{{css|safe}}<style>.table-wrap{overflow:auto}td{max-width:320px;overflow-wrap:anywhere}table{width:100%}form{margin:12px 0}</style></head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>User Login Activity</h1><p>All times IST. Valid session does not mean currently online. Last request updates at most once per minute. Older sessions have no recorded login time.</p><form method="get"><label>Login date <input type="date" name="day" value="{{day}}"></label><button class="btn">Filter</button> <a href="/admin/login-activity">Clear</a> · <a href="{{url_for('admin_login_activity',day=day,format='csv')}}">Download CSV</a></form><section class="card"><h2>Sessions ({{rows|length}})</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Login (IST)</th><th>Last request</th><th>Logout / revoked</th><th>Device / browser</th><th>IP address</th><th>Status</th><th>Recorded logins in view</th><th>Action</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.email}}</td><td>{{r.login}}</td><td>{{r.seen}}</td><td>{{r.end}} {{r.reason}}</td><td>{{r.device}}</td><td>{{r.ip}}</td><td>{{r.status}}</td><td>{{counts[r.email]}}</td><td>{% if r.can_revoke %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="session_id" value="{{r.id}}"><button class="btn secondary">Force logout</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="9">No sessions found</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>"""
 
 @app.route('/admin/access-status')
 def access_status():
@@ -3023,7 +3388,7 @@ def manage_access():
         return redirect(url_for('manage_access'))
     emails = {e: True for e in INITIAL_INVITES}
     emails.update({r.email:r.allowed for r in InviteEmail.query.all()})
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>StockFinder<em>Pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section></main></body></html>''', css=ADMIN_CSS, csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section></main></body></html>''', css=ADMIN_CSS, csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
 
 @app.before_request
 def protect_market_apis():
@@ -3055,18 +3420,33 @@ def protect_market_apis():
 
 @app.route('/checkout')
 def checkout():
-    plan = request.args.get('plan', 'monthly')
+    plan = request.args.get('plan', '')
+    if not plan: return redirect(url_for('subscription_details') if current_user() else url_for('login_page'))
     if plan not in PLAN_DETAILS: abort(400)
     if not current_user():
         session['selected_plan'] = plan
-        return redirect(url_for('login_page'))
+        return redirect(url_for('login_page', plan=plan))
     user = current_user()
     if active_subscription(user) and request.args.get('renew') != '1':
         return redirect(url_for('terminal_app'))
     if not RAZORPAY_KEY_ID or not RAZORPAY_KEY_SECRET:
         app.logger.error('Razorpay credentials missing: configure both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET')
         return ('Payment setup is incomplete. Please contact support (Razorpay credentials missing).', 503)
+    remember_checkout(user, plan)
     amount, _ = PLAN_DETAILS[plan]
+    previous = Payment.query.filter_by(user_id=user.id, plan=plan, status='created', amount_paise=amount).order_by(Payment.id.desc()).first()
+    if previous:
+        try:
+            r = requests.get('https://api.razorpay.com/v1/orders/'+previous.order_id, auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET), timeout=15)
+            r.raise_for_status()
+            order = r.json()
+            if order.get('status') == 'paid':
+                return 'Payment already received or awaiting confirmation. Please contact support before paying again.', 409
+            if order.get('status') in ('created','attempted') and order.get('amount') == amount and order.get('currency') == 'INR' and order.get('amount_paid',0)==0:
+                return render_template_string(CHECKOUT_HTML, key_id=RAZORPAY_KEY_ID, order_id=previous.order_id, amount=amount, plan=plan, email=user.email)
+            return 'Previous payment needs review. Please contact support before retrying.', 409
+        except Exception:
+            return 'Unable to check your previous payment. Please retry later or contact support.', 503
     try:
         r = requests.post('https://api.razorpay.com/v1/orders',
             auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET),
@@ -3102,7 +3482,7 @@ CHECKOUT_HTML = """<!doctype html><html><head><meta name="viewport" content="wid
 <title>Secure Checkout - Stock Finder Pro</title><script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <style>body{background:radial-gradient(ellipse at 75% 0%,#12352d,#070d12 60%);color:#eef4f7;font-family:Plus Jakarta Sans,Arial,sans-serif;text-align:center;padding:70px 16px;min-height:100vh}button{background:#f6aa2a;color:#101820;font-weight:800;border:0;border-radius:9px;padding:14px 24px;font-weight:bold;cursor:pointer}a{color:#ff9e0b}</style></head>
 <body><h2>Stock Finder Pro</h2><p>Selected plan: {{plan|title}} — ₹{{'%.2f'|format(amount/100)}}</p>
-<button id="pay">Open Razorpay Payment</button><p id="status"></p><p><a href="/#plans">Change plan</a></p>
+<button id="pay">Open Razorpay Payment</button><p id="status"></p><p><a href="/account/subscription">Change plan</a></p>
 <script>
 const opts={key:{{key_id|tojson}},amount:{{amount|tojson}},currency:'INR',name:'Stock Finder Pro',
  description:{{(plan+' plan')|tojson}},order_id:{{order_id|tojson}},prefill:{email:{{email|tojson}}},
@@ -3150,6 +3530,8 @@ def verify_payment():
     if sub: sub.plan=payment.plan;sub.expires_at=expires
     else: db.session.add(Subscription(user_id=user.id,plan=payment.plan,expires_at=expires))
     payment.payment_id=payment_id;payment.status='paid'
+    pending = db.session.get(PendingCheckout,user.id)
+    if pending: db.session.delete(pending)
     db.session.commit()
     return jsonify({'status':'success','redirect':'/terminal'})
 
@@ -3406,7 +3788,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
                 record.updated_at = datetime.utcnow()
                 db.session.commit()
         except Exception as exc:
-            db.session.rollback()
+            # app_context already closed; its scoped session is removed automatically.
             print('Zone result persistence:', type(exc).__name__, str(exc)[:120])
         with ZONE_CACHE_LOCK:
             entry = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
@@ -3433,6 +3815,8 @@ def zone_screener():
     if tf not in ('day','week','month','quarter','halfyear','year','5minute','15minute','125minute','30minute','60minute'):
         tf = 'day'
     univ_key, target_universe = get_active_universe_list()
+    if not target_universe:
+        return jsonify(status='error', data=[], done=True, message='Stock universe unavailable. Check instrument master / FO sync.'), 503
     target_universe = zone_universe(target_universe)
     key = (univ_key, tf)
     force_refresh = request.args.get('refresh') == '1'
@@ -3452,6 +3836,9 @@ def zone_screener():
         with ZONE_JOBS_LOCK:
             job = ZONE_JOBS.get(key)
             refreshing = bool(job and not job.get('done'))
+        if not persisted and stale and job:
+            with ZONE_JOBS_LOCK:
+                return jsonify(status='success', data=[z for z in job['data'] if int(z.get('testCount', 0) or 0) <= 1], done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), source='scan')
         return jsonify(status='success', data=persisted, done=True, completed=len(target_universe), total=len(target_universe), source='database', stale=stale, refreshing=refreshing, updatedAt=updated_at.isoformat() if updated_at else None)
     _begin_zone_job(univ_key, tf, target_universe, force=force_refresh)
     with ZONE_JOBS_LOCK:
@@ -5090,152 +5477,50 @@ def momentum_stability():
         return jsonify(status='success',**payload)
 
 
-# ===== Isolated partner review sandbox (never uses market-data APIs) =====
-PARTNER_DEMO_PATHS = frozenset(('/partner-demo/login', '/partner-demo', '/partner-demo/logout', '/partner-demo/status'))
-PARTNER_DEMO_LOCK = threading.Lock()
-PARTNER_DEMO_ATTEMPTS = {}
 
-def partner_demo_csrf():
-    if not session.get('partner_demo_csrf'):
-        session['partner_demo_csrf'] = secrets.token_urlsafe(32)
-    return session['partner_demo_csrf']
-
-def partner_demo_check_csrf():
-    if not hmac.compare_digest(session.get('partner_demo_csrf', ''), request.form.get('csrf', '')) or not session.get('partner_demo_csrf'):
-        abort(403)
-
-def partner_demo_current():
-    identity = session.get('partner_demo_id')
-    if not identity:
-        return None
-    row = db.session.get(PartnerDemoAccount, identity)
-    if not row or not row.enabled or row.expires_at <= datetime.utcnow() or not hmac.compare_digest(row.session_version, str(session.get('partner_demo_version',''))):
-        session.pop('partner_demo_id', None)
-        session.pop('partner_demo_version', None)
-        return None
-    return row
-
-@app.after_request
-def partner_demo_headers(response):
-    if request.path.startswith(('/partner-demo','/admin/demo-accounts')):
-        response.headers['Cache-Control'] = 'no-store, private'
-        response.headers['X-Robots-Tag'] = 'noindex, nofollow'
-        response.headers['X-Frame-Options'] = 'DENY'
-        response.headers['Referrer-Policy'] = 'no-referrer'
-        response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'"
-        if request.path == '/partner-demo':
-            response.headers['Content-Security-Policy'] = response.headers['Content-Security-Policy'].replace("connect-src 'none'", "connect-src 'self'")
-    return response
-
-PARTNER_DEMO_CSS = '''<style>*{box-sizing:border-box}body{margin:0;background:#080d15;color:#e6edf5;font:14px system-ui,sans-serif}main{max-width:1120px;margin:28px auto;padding:0 18px}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 24px;border-bottom:1px solid #35404d;background:#101823;flex-wrap:wrap}.brand{font-size:22px;font-weight:800;color:#f5ad36}a{color:#f5ad36}h1,h2,h3{margin:0 0 14px}p{color:#aebbc9;line-height:1.6}.panel{background:#111a25;border:1px solid #34404d;border-radius:14px;padding:18px;margin:14px 0}.notice{background:#352711;color:#ffd387;border:1px solid #9d7128;padding:14px;border-radius:10px;line-height:1.5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.stat{font-size:25px;font-weight:750}.green{color:#40d391}.red{color:#ff7777}.muted{color:#aebbc9}button,.btn{background:#f5ad36;color:#111820;border:0;border-radius:8px;padding:10px 15px;font-weight:750;cursor:pointer;text-decoration:none;display:inline-block}button.secondary{background:#202e3c;color:#e6edf5;border:1px solid #455364}label{display:block;margin:12px 0 6px}input,select{background:#080d15;color:#e6edf5;border:1px solid #48576a;border-radius:8px;padding:11px;width:100%;font:inherit}form.inline{display:inline-block;margin:3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:12px 10px;border-bottom:1px solid #33404d;white-space:nowrap}th{color:#aebbc9;font-size:12px;text-transform:uppercase}nav{display:flex;gap:8px;flex-wrap:wrap}nav button[aria-selected=true]{background:#f5ad36;color:#111820}.tab{display:none}.tab.active{display:block}.small{font-size:12px}.login{max-width:440px;margin:45px auto}.actions{display:flex;gap:8px;flex-wrap:wrap}.chart{width:100%;height:auto;max-height:250px}.tag{display:inline-block;border:1px solid #526277;border-radius:20px;padding:5px 10px;font-size:12px}.error{color:#ff9b91}@media(max-width:600px){header{padding:14px}main{margin:18px auto;padding:0 12px}.panel{padding:12px}td,th{padding:10px 8px}}</style>'''
-PARTNER_DEMO_LOGIN = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>StockFinderPro Partner Demo</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro</span><a href="/">Home</a></header><main class="login"><section class="panel"><h1>Partner demo</h1><p>Restricted reviewer access. All market values in the demo are synthetic. No broker connection or order execution.</p>{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><label for="email">Demo email</label><input id="email" name="email" type="email" required maxlength="120" autocomplete="username"><label for="password">Demo password</label><input id="password" name="password" type="password" required maxlength="256" autocomplete="current-password"><p><button type="submit">Open demo</button></p></form></section></main></body></html>'''
-
-@app.route('/partner-demo/login', methods=['GET','POST'])
-def partner_demo_login():
-    if partner_demo_current():
-        return redirect(url_for('partner_demo_page'))
-    error = None
-    if request.method == 'POST':
-        partner_demo_check_csrf()
-        ip = client_ip() or request.remote_addr or 'unknown'
-        now = time.monotonic()
-        with PARTNER_DEMO_LOCK:
-            for key in list(PARTNER_DEMO_ATTEMPTS):
-                if now-PARTNER_DEMO_ATTEMPTS[key][0] >= 300: PARTNER_DEMO_ATTEMPTS.pop(key,None)
-            started,count = PARTNER_DEMO_ATTEMPTS.get(ip,(now,0))
-            if count >= 8 or (ip not in PARTNER_DEMO_ATTEMPTS and len(PARTNER_DEMO_ATTEMPTS)>=4096):
-                return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error='Too many attempts. Try again in five minutes.'),429
-            PARTNER_DEMO_ATTEMPTS[ip] = (started,count+1)
-        email = request.form.get('email','').strip().lower()
-        password = request.form.get('password','')
-        row = PartnerDemoAccount.query.filter_by(email=email).first() if len(email)<=120 else None
-        if row and len(password)<=256 and row.enabled and row.expires_at>datetime.utcnow() and check_password_hash(row.password_hash,password):
-            # Do not establish a User or DeviceLogin record for a demo reviewer.
-            revoke_device_login()
-            session['partner_demo_id'] = row.id
-            session['partner_demo_version'] = row.session_version
-            row.last_login = datetime.utcnow()
-            row.login_count = (row.login_count or 0)+1
-            db.session.commit()
-            with PARTNER_DEMO_LOCK: PARTNER_DEMO_ATTEMPTS.pop(ip,None)
-            return redirect(url_for('partner_demo_page'))
-        error = 'Invalid credentials or demo access expired.'
-    return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error=error), (401 if error else 200)
-
-@app.route('/partner-demo/logout', methods=['POST'])
-def partner_demo_logout():
-    partner_demo_check_csrf()
-    session.pop('partner_demo_id',None)
-    session.pop('partner_demo_version',None)
-    session.pop('partner_demo_csrf',None)
-    return redirect(url_for('partner_demo_login'))
-
-@app.route('/admin/demo-accounts',methods=['GET','POST'])
-def admin_demo_accounts():
-    if not is_admin(current_user()): abort(403)
-    message = None
-    if request.method=='POST':
-        partner_demo_check_csrf()
-        action=request.form.get('action','')
-        if action=='create':
-            email=request.form.get('email','').strip().lower()
-            password=request.form.get('password','')
-            days=request.form.get('days',30,type=int)
-            if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or len(email)>120 or not 12<=len(password)<=128 or days is None or not 1<=days<=90:
-                abort(400,'Use a valid email, password of 12–128 characters and validity of 1–90 days.')
-            if PartnerDemoAccount.query.filter_by(email=email).first() or User.query.filter_by(email=email).first() or email==os.getenv('STOCKFINDER_ADMIN_EMAIL','').strip().lower():
-                abort(409,'Use a unique reviewer email, not an existing account.')
-            row=PartnerDemoAccount(email=email,password_hash=generate_password_hash(password,method='pbkdf2:sha256'),enabled=True,expires_at=datetime.utcnow()+timedelta(days=days),session_version=secrets.token_urlsafe(32),login_count=0)
-            db.session.add(row)
-        else:
-            row=db.session.get(PartnerDemoAccount,request.form.get('id',type=int))
-            if not row: abort(404)
-            if action=='disable': row.enabled=False
-            elif action=='enable':
-                if row.expires_at<=datetime.utcnow(): abort(400,'Renew expired access first.')
-                row.enabled=True
-            elif action=='renew':
-                days=request.form.get('days',30,type=int)
-                if days is None or not 1<=days<=90: abort(400)
-                row.expires_at=datetime.utcnow()+timedelta(days=days)
-                row.enabled=True
-            else: abort(400)
-            row.session_version=secrets.token_urlsafe(32)
-        db.session.commit()
-        return redirect(url_for('admin_demo_accounts'))
-    return render_template_string('''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Partner Demo Accounts</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro · Administration</span><a href="/admin">Back to admin</a></header><main><h1>Partner demo accounts</h1><div class="notice">Isolated demonstration only. No live market APIs, broker connections, payments, production user records or order execution are available to reviewers.</div><section class="panel"><h2>Create demo account</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="create"><div class="grid"><div><label for="email">Reviewer email</label><input id="email" name="email" type="email" maxlength="120" required></div><div><label for="password">Temporary password (12+ characters)</label><input id="password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></div><div><label for="days">Validity (days)</label><input id="days" name="days" type="number" min="1" max="90" value="30" required></div></div><p><button>Create demo account</button></p></form><p>Reviewer URL: <a href="/partner-demo/login">{{url}}</a>. Share the temporary credentials securely; passwords cannot be retrieved from the database.</p></section><section class="panel"><h2>Demo accounts</h2><div class="scroll"><table><thead><tr><th>Email</th><th>Status</th><th>Expiry (IST)</th><th>Last login (IST)</th><th>Logins</th><th>Actions</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{row.email}}</td><td>{{'Expired' if row.expires_at<=now else ('Active' if row.enabled else 'Disabled')}}</td><td>{{fmt(row.expires_at)}}</td><td>{{fmt(row.last_login) if row.last_login else 'Never'}}</td><td>{{row.login_count}}</td><td>{% for action,label in [('disable','Disable') if row.enabled else ('enable','Enable'),('renew','Renew 30 days')] %}<form method="post" class="inline"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{row.id}}"><input type="hidden" name="action" value="{{action}}"><button class="secondary">{{label}}</button></form>{% endfor %}</td></tr>{% else %}<tr><td colspan="6">No demo accounts yet.</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>''',css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),rows=PartnerDemoAccount.query.order_by(PartnerDemoAccount.id.desc()).all(),now=datetime.utcnow(),fmt=lambda v:(v+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M'),url='https://stockfinderpro.in/partner-demo/login')
-
-PARTNER_DEMO_HTML = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>StockFinderPro Review Demo</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro <span class="tag">Partner demo</span></span><form method="post" action="/partner-demo/logout"><input type="hidden" name="csrf" value="{{csrf}}"><button>Logout</button></form></header><main><div class="notice"><strong>SIMULATED DATA — NOT LIVE</strong><br>All symbols, prices, indicators and scanner results below are fictional examples. This isolated product walkthrough is not connected to a broker, does not calculate live signals and cannot execute orders. The production integration is not yet approved.</div><p>Review access expires {{expiry}} IST. Select a feature to explore its illustrative layout.</p><nav id="tabs" aria-label="Demo features">{% for name in ['Market Overview','Demand & Supply','Momentum Stability','VWAP Pullbacks','EMA Crossover','Open Interest','Watchlist','Trading Journal','Broker Connect'] %}<button class="secondary" type="button" data-tab="{{loop.index0}}" aria-selected="{{'true' if loop.first else 'false'}}">{{name}}</button>{% endfor %}</nav>
-<section class="tab active panel" data-page="0"><h2>Market overview</h2><div class="grid"><div class="panel"><span class="muted">Sample index</span><div class="stat">24,250</div><span class="green">+0.52%</span></div><div class="panel"><span class="muted">Advances</span><div class="stat green">126</div></div><div class="panel"><span class="muted">Declines</span><div class="stat red">74</div></div></div><h3>Sector heatmap</h3><div class="grid"><div class="panel green">Pharma +1.25%</div><div class="panel green">Auto +0.64%</div><div class="panel red">IT −0.82%</div><div class="panel red">Bank −0.30%</div></div></section>
-<section class="tab panel" data-page="1"><h2>Demand &amp; supply zones</h2><p>Illustrates multi-timeframe zone filtering, proximal/distal levels and fresh/tested classification.</p><label for="tf">Timeframe</label><select id="tf"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="15m">15-minute</option></select><div class="scroll"><table><thead><tr><th>Symbol</th><th>Pattern</th><th>Zone</th><th>Proximal</th><th>Distal</th><th>Status</th></tr></thead><tbody id="zones"></tbody></table></div><svg class="chart" viewBox="0 0 600 180" role="img" aria-label="Illustrative chart with demand and supply bands"><rect x="0" y="18" width="600" height="25" fill="#ff7777" opacity=".18"/><rect x="0" y="130" width="600" height="30" fill="#40d391" opacity=".18"/><polyline points="12,100 55,112 100,145 144,140 180,84 216,108 250,70 295,32 335,53 380,91 420,130 460,110 500,67 560,43 590,56" fill="none" stroke="#f5ad36" stroke-width="3"/><text x="12" y="35" fill="#ff9292" font-size="12">Supply example</text><text x="12" y="148" fill="#40d391" font-size="12">Demand example</text></svg></section>
-<section class="tab panel" data-page="2"><h2>Momentum stability</h2><p>Illustrative shortlist with strength score and duration. Scores are not success probabilities.</p><div class="scroll"><table><thead><tr><th>Symbol</th><th>Direction</th><th>Strength</th><th>Duration</th><th>State</th></tr></thead><tbody><tr><td>DEMO-A</td><td class="green">Bullish</td><td>88/100</td><td>25 min</td><td>Strong</td></tr><tr><td>DEMO-B</td><td class="red">Bearish</td><td>81/100</td><td>20 min</td><td>Watch</td></tr><tr><td>DEMO-C</td><td>Neutral</td><td>—</td><td>—</td><td>Structure broken</td></tr></tbody></table></div></section>
-<section class="tab panel" data-page="3"><h2>VWAP pullback scanner</h2><p>5-minute and 15-minute retest examples.</p><div class="scroll"><table><tr><th>Symbol</th><th>Timeframe</th><th>VWAP</th><th>Observation</th></tr><tr><td>DEMO-A</td><td>5M</td><td>102.50</td><td>Retest confirmed (example)</td></tr><tr><td>DEMO-B</td><td>15M</td><td>198.20</td><td>Waiting for confirmation</td></tr></table></div></section>
-<section class="tab panel" data-page="4"><h2>EMA crossover</h2><p>Sample 9/20 EMA crossover observations.</p><div class="scroll"><table><tr><th>Symbol</th><th>Timeframe</th><th>EMA 9</th><th>EMA 20</th></tr><tr><td>DEMO-A</td><td>5M</td><td>103.4</td><td>102.8</td></tr><tr><td>DEMO-B</td><td>15M</td><td>196.9</td><td>197.6</td></tr></table></div></section>
-<section class="tab panel" data-page="5"><h2>Open interest analysis</h2><div class="scroll"><table><tr><th>Symbol</th><th>Price change</th><th>OI change</th><th>Classification</th></tr><tr><td>DEMO-A</td><td>+1.4%</td><td>+2.2%</td><td>Long buildup</td></tr><tr><td>DEMO-B</td><td>−1.1%</td><td>+1.8%</td><td>Short buildup</td></tr></table></div></section>
-<section class="tab panel" data-page="6"><h2>Personal watchlist</h2><p>Try adding or clearing fictional symbols. Changes stay in this page only.</p><div class="actions"><button data-watch="DEMO-A">Add DEMO-A</button><button data-watch="DEMO-B">Add DEMO-B</button><button id="clear-watch" class="secondary">Clear</button></div><p id="watch-list">No symbols selected.</p></section>
-<section class="tab panel" data-page="7"><h2>Trading journal</h2><p>Try a hypothetical equity trade. Nothing is submitted or stored.</p><div class="grid"><div><label for="entry">Entry price</label><input id="entry" type="number" min="0" step=".01" value="100"></div><div><label for="exit">Exit price</label><input id="exit" type="number" min="0" step=".01" value="103"></div><div><label for="qty">Quantity</label><input id="qty" type="number" min="1" step="1" value="10"></div><div><label for="charges">Charges</label><input id="charges" type="number" min="0" step=".01" value="5"></div></div><p><button id="calc">Calculate sample net P/L</button></p><div id="pl" class="stat" aria-live="polite">—</div></section>
-<section class="tab panel" data-page="8"><h2>Broker connection — proposed workflow</h2><p>StockFinderPro account → official broker authorization → user's own permitted data session → individual analytical processing. No order execution is planned.</p><div class="panel"><strong>Zerodha Kite Connect</strong><p>Not integrated. Partner and exchange data-use permissions under review.</p><span class="tag">Unavailable in demo</span></div><p>Other broker integrations are also not available in this review sandbox.</p></section><p class="small">Informational product walkthrough, not investment advice. Actual scanner behavior and data availability depend on the production implementation and approvals.</p></main><script>
-const tabs=[...document.querySelectorAll('[data-tab]')],pages=[...document.querySelectorAll('[data-page]')];tabs.forEach(b=>b.addEventListener('click',()=>{tabs.forEach(t=>t.setAttribute('aria-selected',String(t===b)));pages.forEach(p=>p.classList.toggle('active',p.dataset.page===b.dataset.tab))}));const zoneData={daily:[['DEMO-A','DBR','Demand','99.50','98.20','Fresh'],['DEMO-B','RBD','Supply','205.00','208.00','Tested 1×']],weekly:[['DEMO-A','RBR','Demand','96.00','93.00','Fresh']],monthly:[['DEMO-B','DBD','Supply','215.00','222.00','Fresh']], '15m':[['DEMO-A','DBR','Demand','102.20','101.70','Fresh']]};function zones(){const body=document.getElementById('zones');body.replaceChildren();for(const row of zoneData[document.getElementById('tf').value]){const tr=document.createElement('tr');for(const v of row){const td=document.createElement('td');td.textContent=v;tr.appendChild(td)}body.appendChild(tr)}}document.getElementById('tf').addEventListener('change',zones);zones();const watch=new Set();function watchRender(){document.getElementById('watch-list').textContent=[...watch].join(' · ')||'No symbols selected.'}document.querySelectorAll('[data-watch]').forEach(b=>b.addEventListener('click',()=>{watch.add(b.dataset.watch);watchRender()}));document.getElementById('clear-watch').addEventListener('click',()=>{watch.clear();watchRender()});document.getElementById('calc').addEventListener('click',()=>{const [a,b,q,c]=['entry','exit','qty','charges'].map(id=>Number(document.getElementById(id).value));const el=document.getElementById('pl');if(![a,b,q,c].every(Number.isFinite)||a<=0||b<0||q<1||!Number.isInteger(q)||c<0){el.textContent='Enter valid sample values';return}const n=(b-a)*q-c;el.textContent='₹'+n.toFixed(2);el.className='stat '+(n>=0?'green':'red')});setTimeout(()=>location.replace('/partner-demo/login'),{{ttl}});
-</script></body></html>'''
-
-@app.route('/partner-demo')
-def partner_demo_page():
-    row=partner_demo_current()
-    if not row: return redirect(url_for('partner_demo_login'))
-    # Separate static copy of the existing terminal, with browser-only fictional fixtures.
-    page = Path(basedir, 'partner_demo.html')
-    if not page.is_file():
-        return 'Partner demo file missing. Upload partner_demo.html next to server.py.', 503
-    html = page.read_text(encoding='utf-8')
-    html = html.replace('__DEMO_CSRF__', partner_demo_csrf()).replace('__DEMO_EXPIRY__', (row.expires_at+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M')).replace('__DEMO_TTL__', str(min(2147483647,max(1,int((row.expires_at-datetime.utcnow()).total_seconds()*1000)))))
-    return html
-
-@app.route('/partner-demo/status')
-def partner_demo_status():
-    if not partner_demo_current():
-        return jsonify(active=False), 401
-    return jsonify(active=True)
-
+# Support assistant: local help is always available; external model is opt-in.
+_SUPPORT_RATE = {}
+_SUPPORT_LOCK = threading.Lock()
+@app.route('/api/support-chat', methods=['POST'])
+def support_chat():
+    u = current_user()
+    if not u: return jsonify(message='Login required'), 401
+    if request.headers.get('X-SFP-Support') != '1' or not request.is_json: return jsonify(message='Invalid request'), 400
+    d = request.get_json(silent=True) or {}
+    q = d.get('question', '') if isinstance(d, dict) else ''
+    if not isinstance(q,str) or not q.strip() or len(q)>400: return jsonify(message='Invalid question'),400
+    now=time.monotonic()
+    with _SUPPORT_LOCK:
+        for k,v in list(_SUPPORT_RATE.items()):
+            if now-v[0]>60: _SUPPORT_RATE.pop(k,None)
+        start,n=_SUPPORT_RATE.get(u.id,(now,0))
+        if n>=8: return jsonify(message='Please retry later'),429
+        _SUPPORT_RATE[u.id]=(start,n+1)
+    topics = [
+        (r'payment|subscription|plan|billing|refund|renew', 'Open My Subscription to see your plan, expiry and renewal options. If checkout was interrupted, sign in to resume. If money was deducted but the plan is inactive, contact support before paying again. Review the Refund Policy for applicable conditions.'),
+        (r'\b(rbr|dbr|rbd|dbd|dbbr|rbbr|dbrr|rbrr)\b|pattern', 'Zone patterns describe the direction of the incoming and outgoing candles. R = Rally, D = Drop, B = Base. RBR and DBR are demand patterns; RBD and DBD are supply patterns. Extra letters describe additional candles. Use the pattern filter in Demand & Supply to isolate the pattern you want.'),
+        (r'fresh|tested|retest|touch', 'Fresh zones have not been retested after formation. Tested zones have been revisited. Use the Fresh/Tested filter to compare them; multiple retests may invalidate a zone under the scanner rules. A zone is not a guarantee of a reversal.'),
+        (r'proximal|distal|wick|base candle', 'Proximal and distal are the two boundaries of a zone. The proximal edge is nearer the approach price; the distal edge is the far boundary. Base candles and their wicks help define those edges. Open the stock chart to inspect the underlying candles.'),
+        (r'cmp|nearest|distance|near zone', 'CMP means current market price. Open Demand & Supply, select a timeframe, then use the CMP proximity filter (2%, 5% or 10% where available). A narrower range shows fewer nearby zones. Clear the filter if no results appear.'),
+        (r'no zones|not loading|delay|slow|loading|refresh|data|rav(at|atle|atled)|late', '1. Check the selected universe and timeframe.\n2. In Demand & Supply, clear pattern, status and CMP filters, then use Refresh Zones.\n3. Allow the historical scan to finish; switching timeframes may require fresh candles.\n4. If it persists, contact support with the timeframe, universe and error message. Broker API limits, connectivity and market hours can affect updates. I cannot inspect your live feed from this chat.'),
+        (r'125|15.?min|quarterly|half.?yearly|timeframe|weekly|monthly|daily', 'In Demand & Supply, choose 15-minute, 125-minute, Daily, Weekly, Monthly, Quarterly or Half-Yearly from the available timeframe selector. Higher timeframes use aggregated candles; forming candles are excluded. Results may differ between timeframes.'),
+        (r'pullback|vwap|pdh|pdl|adx', 'Open the Pullback Scanner and select 5M or 15M. A pullback is a retracement within a trend; the scanner looks for VWAP retests and trend alignment. PDH/PDL mean previous-day high/low, and ADX measures trend strength. Review the chart and confirmation status rather than treating a match as an entry recommendation.'),
+        (r'\boi\b|open interest|buildup|covering|unwinding', 'Open interest (OI) is the number of outstanding futures contracts. Price up + OI up = long buildup; price down + OI up = short buildup; price up + OI down = short covering; price down + OI down = long unwinding. These are descriptive classifications, not predictions.'),
+        (r'ema|crossover|moving average', 'EMA is an exponential moving average. The 9/20 EMA crossover compares a faster and slower average on the selected timeframe. A crossover describes a change in relative momentum; it can reverse in sideways markets.'),
+        (r'open.?=.?low|open.?=.?high|breakout|orb|inside bar|rsi', 'Open=Low and Open=High compare the opening price with the session candle extremes. ORB examines an opening range breakout. An inside bar has a range inside the previous bar; RSI divergence compares price and RSI movement. These are screening concepts, not trade instructions.'),
+        (r'heatmap|sector|market overview|market trend', 'Open Market Overview or the sector view to compare market and sector performance. Heatmap colors represent relative movement, not guaranteed future direction. Select a sector to inspect its constituent stocks.'),
+        (r'journal|brokerage|save trade', 'Open Trading Journal. Enter the instrument, direction, entry, stop, target, quantity and charges; for derivatives include expiry and contract details. Add exit details when closed to calculate net P/L. If saving fails, check required fields and valid prices.'),
+        (r'chart|gocharting', 'Select a stock name to open its linked chart, or use the mini chart where available. Choose a chart timeframe and expand for a larger view. If the chart is blank, check the instrument and try again after data loads.'),
+        (r'otp|password|login|verify|verification|signup', 'Check your email inbox and spam folder for the verification code. Codes expire after five minutes. For an existing verified account use Sign in; use Forgot password if needed. Never share your OTP or password in chat.'),
+        (r'telegram|whatsapp|alert', 'Open Alerts settings and connect the available channel. Enable your chosen alert types, save consent and check delivery history. A saved alert does not guarantee delivery if the notification service or worker is unavailable.'),
+        (r'watchlist|wishlist|star', 'Use the star beside a stock to add it to Watchlist. Open Watchlist to review or remove saved stocks. Clear All removes the saved list; changing a scanner filter should not clear it.'),
+        (r'logout|sign out', 'Click Logout in the sidebar once. This ends your current device session. If it does not finish, check your connection and retry; do not share your credentials.'),
+        (r'zone|demand|supply', 'Open Demand & Supply, choose the universe and timeframe, and use the pattern and Fresh/Tested filters. Demand zones describe areas of prior upward movement; supply zones describe prior downward movement. Compare the zone boundaries and CMP distance. These are informational observations, not guaranteed support or resistance.'),
+        (r'\b(buy|sell|target|recommend|signal)\b|konala|ammala', 'I can explain the scanner and its indicators, but I cannot recommend a specific trade, target or guaranteed return. Ask about the meaning of a scanner field or setup.'),
+    ]
+    for pattern, answer in topics:
+        if re.search(pattern,q,re.I): return jsonify(answer=answer,mode='local')
+    return jsonify(answer='I do not have a verified answer to that question yet. Please mention the screener page or feature and the issue you see, or contact stockfinderpro2026@gmail.com for help.',mode='local')
 
 if __name__ == "__main__":
     start_smart_orb_background_thread()

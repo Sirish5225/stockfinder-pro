@@ -653,16 +653,17 @@ def normalize_fo_sector(symbol, industry=None):
     for group in FO_SECTOR_GROUPS:
         if key == group.casefold(): return group
     if key in FO_INDUSTRY_GROUPS: return FO_INDUSTRY_GROUPS[key]
-    raise ValueError(f'F&O sector mapping required for {symbol}: {industry!r}')
+    return 'Unclassified'
 
 FO_SYNC_LOCK = threading.RLock()
 FO_SYNC_STATUS = {"source": "legacy fallback", "last_success": None, "error": None}
+FO_SYNC_INTERVAL = 900
 FO_SYNC_DAY = None
 FO_SYNC_RETRY = 0
 FO_SNAPSHOT = os.path.join(basedir, 'fo_universe_snapshot.json')
 
 
-def load_all_upstox_instruments():
+def load_all_upstox_instruments(force=False):
     """Load NSE cash symbols without assuming Upstox labels equities as EQ.
 
     The master may call ordinary shares EQUITY or use a series field instead.
@@ -670,7 +671,7 @@ def load_all_upstox_instruments():
     entire cash market because an optional classification differs.
     """
     global ALL_NSE_EQ_MAP
-    if ALL_NSE_EQ_MAP:
+    if ALL_NSE_EQ_MAP and not force:
         return ALL_NSE_EQ_MAP
     url = "https://assets.upstox.com/market-quote/instruments/exchange/complete.csv.gz"
     try:
@@ -713,6 +714,7 @@ def load_all_upstox_instruments():
                 app.logger.info('Loaded %s NSE cash-market symbols (excluded %s identifiable non-equities)', len(accepted), rejected)
     except Exception as exc:
         app.logger.warning('NSE instrument load failed: %s', exc)
+        if force: raise
     return ALL_NSE_EQ_MAP
 
 def _download_fo_universe():
@@ -731,9 +733,8 @@ def _download_fo_universe():
     # Refresh the cash master without losing the previous map on failure.
     global ALL_NSE_EQ_MAP
     old_map = ALL_NSE_EQ_MAP
-    ALL_NSE_EQ_MAP = {}
     try:
-        inst_map = load_all_upstox_instruments()
+        inst_map = load_all_upstox_instruments(force=True)
         if not inst_map:
             raise ValueError('Upstox cash master unavailable')
     except Exception:
@@ -768,19 +769,25 @@ def refresh_fo_universe():
     now = datetime.now(pytz.timezone('Asia/Kolkata'))
     day = (now - timedelta(hours=8)).date().isoformat()
     with FO_SYNC_LOCK:
-        if FO_SYNC_DAY == day or time.time() < FO_SYNC_RETRY:
+        if time.time() < FO_SYNC_RETRY:
             return
         FO_SYNC_RETRY = time.time() + 300
         try:
             rows = _download_fo_universe()
             previous = set(TARGET_FO_SYMBOLS)
             current = {r['symbol'] for r in rows}
+            changed = rows != GLOBAL_MARKET_UNIVERSE
             TARGET_FO_SYMBOLS.clear()
             TARGET_FO_SYMBOLS.update({r['symbol']: r['sector'] for r in rows})
             GLOBAL_MARKET_UNIVERSE[:] = rows
             CORE_MARKET_UNIVERSE[:] = rows
             FO_SYNC_DAY = day
-            FO_SYNC_STATUS.update(source='NSE lot-size CSV + Upstox cash master', last_success=now.isoformat(), error=None)
+            FO_SYNC_RETRY = time.time() + FO_SYNC_INTERVAL
+            FO_SYNC_STATUS.update(source='NSE lot-size CSV + Upstox cash master', last_success=now.isoformat(), error=None, interval_seconds=FO_SYNC_INTERVAL)
+            if changed:
+                FO_SYNC_STATUS.update(added=sorted(current-previous), removed=sorted(previous-current), last_change=now.isoformat())
+            else:
+                return
             for cache in (NIFTY500_UNIVERSE_CACHE, MIDCAP_UNIVERSE_CACHE, SMALLCAP_UNIVERSE_CACHE, TOTAL_MARKET_UNIVERSE_CACHE):
                 cache.clear()
             for entry in QUOTE_CACHE.values():
@@ -789,7 +796,15 @@ def refresh_fo_universe():
                 with FUTURES_OI_LOCK:
                     FUTURES_MAP_CACHE.update(until=0, contracts={})
                     FUTURES_OI_CACHE.update(until=0, values={})
-            if previous != current:
+            if changed:
+                if 'PULLBACK_JOBS' in globals():
+                    with PULLBACK_LOCK:
+                        for job in PULLBACK_JOBS.values():
+                            if job.get('done'): job['updated'] = 0
+                if 'ZONE_JOBS' in globals():
+                    with ZONE_JOBS_LOCK:
+                        for job in ZONE_JOBS.values():
+                            if job.get('done'): job['started'] = 0
                 with ZONE_CACHE_LOCK:
                     for entry in ZONE_CACHE.values():
                         entry.clear(); entry['last_updated'] = {}
@@ -963,7 +978,23 @@ def _fo_sync_loop():
 
 @app.route('/api/fo-universe-status')
 def fo_universe_status():
-    return jsonify(count=len(GLOBAL_MARKET_UNIVERSE), **FO_SYNC_STATUS)
+    return jsonify(count=len(GLOBAL_MARKET_UNIVERSE), next_check=datetime.fromtimestamp(FO_SYNC_RETRY, pytz.timezone('Asia/Kolkata')).isoformat(), **FO_SYNC_STATUS)
+
+
+@app.route('/admin/fo-sync', methods=['GET', 'POST'])
+def admin_fo_sync():
+    if not is_admin(current_user()): abort(403)
+    if request.method == 'POST':
+        if request.form.get('csrf') != session.get('fo_sync_csrf') or not session.get('fo_sync_csrf'): abort(403)
+        def run_sync():
+            global FO_SYNC_RETRY
+            with FO_SYNC_LOCK:
+                FO_SYNC_RETRY = 0
+                refresh_fo_universe()
+        threading.Thread(target=run_sync, daemon=True).start()
+        return redirect(url_for('admin_fo_sync'))
+    token = session.setdefault('fo_sync_csrf', secrets.token_urlsafe(32))
+    return render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>F&O Sync</title></head><body style="background:#080c12;color:#eee;font:16px system-ui;padding:24px"><a style="color:#efb74f" href="/admin">Back to admin</a><h1>F&O Universe Sync</h1><p>Stocks: {{count}} | Automatic interval: 15 minutes</p><pre style="white-space:pre-wrap">{{status}}</pre><form method="post"><input type="hidden" name="csrf" value="{{token}}"><button>Sync Now</button></form><p>Refresh this page after the sync completes.</p></body></html>""", count=len(GLOBAL_MARKET_UNIVERSE), status=json.dumps(FO_SYNC_STATUS, indent=2), token=token)
 
 
 refresh_fo_universe()
@@ -3363,7 +3394,7 @@ def admin_console():
     payments = Payment.query.order_by(Payment.created_at.desc()).all()
     active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
     paid = [p for p in payments if p.status in ('paid','captured','success')]
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p><a class="btn secondary" href="/admin/database-health">Database Health &amp; Recovery</a></p><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a href="/admin/fo-sync">F&amp;O Sync</a><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p><a class="btn secondary" href="/admin/database-health">Database Health &amp; Recovery</a></p><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
 
 
 def end_login_session(rec, reason):

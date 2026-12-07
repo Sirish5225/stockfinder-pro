@@ -2220,7 +2220,8 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       else tbody.innerHTML = zoneLoaderHTML(tf);
       if (!forceRefresh && cached && Date.now() - cached.savedAt < ZONE_RESPONSE_TTL_MS && !cached.stale) {
         zoneScanState = {running:false};
-        zoneScanNotice('');
+        const stamp=cached.updatedAt?new Date(cached.updatedAt).toLocaleString('en-IN'):'';
+        zoneScanNotice((stamp?'Saved zones · '+stamp:'')+(cached.missing?` · history unavailable for ${cached.missing} instrument(s)`:''));
         renderZonesTable();
         return;
       }
@@ -2229,6 +2230,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         const startedAt = Date.now();
         let previousCompleted = -1;
         let lastProgressAt = startedAt;
+        let failures = 0;
         while (true) {
           if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
           const url = `/api/zone-screener?tf=${encodeURIComponent(tf)}&universe=${encodeURIComponent(requestUniverse)}${forceRefresh && previousCompleted === -1 ? '&refresh=1' : ''}`;
@@ -2237,19 +2239,30 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           let data;
           try {
             const res = await fetch(url, {signal: controller.signal, cache: 'no-store'});
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            if (!res.ok) {
+              if (![429,502,503,504].includes(res.status)) throw Object.assign(new Error(`HTTP ${res.status}`),{fatal:true});
+              throw new Error(`HTTP ${res.status}`);
+            }
             data = await res.json();
+            failures=0;
+          } catch (err) {
+            if (err.fatal || ++failures>3) throw err;
+            if (requestSequence !== zoneRequestSequence) return;
+            zoneScanNotice(`Connection busy · retrying (${failures}/3)${rawZonesData.length?' · showing available zones':''}`);
+            await new Promise(resolve=>setTimeout(resolve,Math.min(8000,2000*failures)));
+            continue;
           } finally { clearTimeout(timeout); }
           if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
           if (data.status !== 'success' || !Array.isArray(data.data)) throw new Error(data.message || 'Invalid response');
           zoneScanState = {running:!data.done, completed:data.completed || 0, total:data.total || 0};
           if (data.data.length || data.done || !cached) rawZonesData = data.data;
           const stamp = data.updatedAt ? new Date(data.updatedAt).toLocaleString('en-IN') : '';
-          zoneScanNotice(data.stale ? `Saved zones${stamp?' · '+stamp:''} · ${data.refreshing?'refreshing in background':'refresh pending'}` : !data.done ? `Scanning ${tf.toUpperCase()}: ${data.completed || 0}/${data.total || '?'} checked · ${data.data.length} zones so far` : '');
-          if (rawZonesData.length) renderZonesTable();
+          const coverage = data.missing ? ` · history unavailable for ${data.missing} instrument(s)` : '';
+          zoneScanNotice((data.stale ? `Saved zones${stamp?' · '+stamp:''} · ${data.refreshing?'refreshing in background':'refresh pending'}` : !data.done ? `Scanning ${tf.toUpperCase()}: ${data.completed || 0}/${data.total || '?'} checked · ${data.data.length} zones so far` : (data.source==='memory'&&stamp?'Saved zones · '+stamp:''))+coverage);
+          if (rawZonesData.length && (data.completed !== previousCompleted || data.done)) renderZonesTable();
           if (data.done) {
             if (data.message) { zoneScanNotice(data.message + (rawZonesData.length ? ' · showing available results' : '')); if (!rawZonesData.length) renderZonesTable(); return; }
-            zoneResponseCache.set(cacheKey, {data: data.data, savedAt: Date.now(), stale:!!data.stale});
+            zoneResponseCache.set(cacheKey, {data: data.data, savedAt: Date.now(), stale:!!data.stale, missing:data.missing||0, updatedAt:data.updatedAt||null});
             confluenceUnavailable.delete(cacheKey);
             confluencePending.delete(cacheKey);
             renderZonesTable();
@@ -2743,7 +2756,7 @@ async function zaSave(){const btn=document.getElementById('za-save');if(btn.disa
 const az=id=>document.getElementById('az-'+id);
 async function azRequest(data){const r=await fetch('/api/auto-zone-alerts',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000),...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify(data)})});let j;try{j=await r.json()}catch(e){throw Error('Alert service unavailable (HTTP '+r.status+'). Check server and sign in again.')}if(!r.ok)throw Error(j.message||'Request failed');return j;}
 function azMessage(msg,color){az('status').textContent=msg;az('status').style.color=color;}
-function azStatus(d){const active=d.settings.enabled;azMessage(active?(d.configured?'ACTIVE — settings saved; monitoring after zone scan':'ACTIVE — saved, but delivery is not configured'):'DISABLED',active&&d.configured?'#2ecc71':'#fbbf24');az('enable').textContent=active?'Update active settings':'Activate / Save';az('disable').disabled=!active;}
+function azStatus(d){const active=d.settings.enabled;azMessage(active?(d.configured?'ACTIVE — monitoring 09:15–15:30 IST after zone scan (20 notifications/day)':'ACTIVE — saved, but delivery is not configured'):'DISABLED',active&&d.configured?'#2ecc71':'#fbbf24');az('enable').textContent=active?'Update active settings':'Activate / Save';az('disable').disabled=!active;}
 function azBusy(b){az('enable').disabled=b;az('disable').disabled=b;}
 async function azOpen(){document.getElementById('auto-zone-dialog').showModal();azBusy(true);azMessage('Loading saved settings…','#9db3c9');try{const d=await azRequest();const s=d.settings;const phone=s.phone||'';az('channel').value=phone.startsWith('T')||!phone?'telegram':'whatsapp';az('phone').value=phone.startsWith('T')?'':phone;tgToggle('az');az('distance').value=s.distance;az('edge').value=s.edge;az('tested').checked=s.tested;az('consent').checked=!!s.enabled;for(const [id,values] of [['bias',s.biases],['tfs',s.tfs]])az(id).querySelectorAll('input').forEach(x=>x.checked=values.includes(x.value));azBusy(false);azStatus(d);if(az('channel').value==='telegram')tgCheck('az');}catch(e){azBusy(false);azMessage(e.message,'#ff7777');}}
 async function azSave(enabled){const selected=id=>Array.from(az(id).querySelectorAll('input:checked'),x=>x.value);const data={enabled,channel:az('channel').value,phone:az('phone').value,biases:selected('bias'),tfs:selected('tfs'),distance:Number(az('distance').value),edge:az('edge').value,tested:az('tested').checked,consent:az('consent').checked};azBusy(true);azMessage('Saving settings…','#9db3c9');try{if(enabled){if(!data.biases.length||!data.tfs.length)throw Error('Select at least one zone type and timeframe');if(!data.consent)throw Error('Tick the consent checkbox first');if(data.channel==='telegram'){const t=await tgReq();if(!t.connected)throw Error('Connect Telegram and press Start first');}}const d=await azRequest(data);azBusy(false);azStatus(d);}catch(e){azBusy(false);azMessage(e.message,'#ff7777');}}
@@ -2752,7 +2765,7 @@ async function azSave(enabled){const selected=id=>Array.from(az(id).querySelecto
 async function tgReq(action){const r=await fetch('/api/telegram-link',action?{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify({action})}:{});let j;try{j=await r.json()}catch(e){throw Error('Telegram service unavailable (HTTP '+r.status+'). Check server version and sign in again.')}if(!r.ok)throw Error(j.message||'Telegram request failed');return j;}
 function tgStatus(p,msg){document.getElementById(p+'-tg-status').textContent=msg;}
 async function tgConnect(p){try{const d=await tgReq('connect');const a=document.createElement('a');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Open Telegram bot and press Start';const el=document.getElementById(p+'-tg-status');el.replaceChildren(a); }catch(e){tgStatus(p,e.message)}}
-async function tgCheck(p){try{const d=await tgReq();tgStatus(p,d.connected?(d.configured?'Telegram connected — worker enabled':'Telegram linked — worker disabled; check server settings'):d.configured?'Not connected — open bot and press Start':'Telegram bot not configured');}catch(e){tgStatus(p,e.message)}}
+async function tgCheck(p){try{const d=await tgReq();tgStatus(p,d.connected?(d.configured?'Telegram connected — use Test to verify delivery':'Telegram linked — worker disabled; check server settings'):d.configured?'Not connected — open bot and press Start':'Telegram bot not configured');}catch(e){tgStatus(p,e.message)}}
 async function tgTest(p){try{tgStatus(p,(await tgReq('test')).message)}catch(e){tgStatus(p,e.message)}}
 async function tgDisconnect(p){try{await tgReq('disconnect');tgStatus(p,'Disconnected — Telegram alerts paused')}catch(e){tgStatus(p,e.message)}}
 function tgToggle(p){const telegram=document.getElementById(p+'-channel').value==='telegram';document.getElementById(p+'-phone').closest('label').style.display=telegram?'none':'';const status=document.getElementById(p+'-tg-status');status.previousElementSibling.hidden=!telegram;status.hidden=!telegram;}

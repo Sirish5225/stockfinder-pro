@@ -1481,7 +1481,7 @@ def has_strong_exit_confirmation(candles, legout_idx, bias):
     return (c > o and c > float(legout[2])) if bias == 'DEMAND' else (c < o and c < float(legout[3]))
 
 
-def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct=None):
+def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct=None, *, apply_cmp_filter=True):
     """RBR/DBR/RBD/DBD: 1-2 compact bases; >=70% impulse bodies; leg-out > leg-in."""
     zones = []
     if not candles or len(candles) < 2 or current_ltp <= 0:
@@ -1635,9 +1635,9 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             # Keep counting retests; tested zones remain eligible.
         if violated or test_count > 1:
             continue
-        if bias == 'DEMAND' and current_ltp < distal:
+        if apply_cmp_filter and bias == 'DEMAND' and current_ltp < distal:
             continue
-        if bias == 'SUPPLY' and current_ltp > distal:
+        if apply_cmp_filter and bias == 'SUPPLY' and current_ltp > distal:
             continue
         # Retested zones remain visible; status records the number of retest events.
         in_zone = min(proximal, distal) <= current_ltp <= max(proximal, distal)
@@ -1723,7 +1723,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                     if test_count >= 2:
                         break  # Second independent touch: permanently exclude this zone
                 inside_previous = touched
-            if violated or test_count > 1 or (direction == 'DEMAND' and current_ltp < distal) or (direction == 'SUPPLY' and current_ltp > distal):
+            if violated or test_count > 1 or (apply_cmp_filter and ((direction == 'DEMAND' and current_ltp < distal) or (direction == 'SUPPLY' and current_ltp > distal))):
                 continue
             # Retain distinct formations; deduplication below uses candle identity and band.
             # Retested zones remain visible; status records the number of retest events.
@@ -1805,9 +1805,9 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             # Keep counting retests; tested zones remain eligible.
         if violated or test_count > 1:
             continue
-        if bias == 'DEMAND' and current_ltp < distal:
+        if apply_cmp_filter and bias == 'DEMAND' and current_ltp < distal:
             continue
-        if bias == 'SUPPLY' and current_ltp > distal:
+        if apply_cmp_filter and bias == 'SUPPLY' and current_ltp > distal:
             continue
         # Retested zones remain visible; status records the number of retest events.
         in_zone = min(proximal, distal) <= current_ltp <= max(proximal, distal)
@@ -1887,9 +1887,9 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             # Keep counting retests; tested zones remain eligible.
         if violated or test_count > 1:
             continue
-        if bias == 'DEMAND' and current_ltp < distal:
+        if apply_cmp_filter and bias == 'DEMAND' and current_ltp < distal:
             continue
-        if bias == 'SUPPLY' and current_ltp > distal:
+        if apply_cmp_filter and bias == 'SUPPLY' and current_ltp > distal:
             continue
         # Retested zones remain visible; status records the number of retest events.
         in_zone = min(proximal, distal) <= current_ltp <= max(proximal, distal)
@@ -2088,6 +2088,7 @@ def fetch_historical_candles(instrument_key, interval):
         lock = HISTORY_FETCH_LOCKS.setdefault(raw_key, threading.Lock())
     with lock:
         raw = memory_get(raw_key)
+        refresh_failed = False
         if raw is None:
             stored, updated_at = _read_stored_candles(raw_key)
             fresh = stored is not None and updated_at is not None and (datetime.utcnow()-updated_at).total_seconds() < HISTORY_CACHE_SECONDS
@@ -2142,14 +2143,15 @@ def fetch_historical_candles(instrument_key, interval):
                     raw=[by_stamp[k] for k in sorted(by_stamp)]
                     if raw: _save_stored_candles(raw_key,raw)
                 else:
+                    refresh_failed = True
                     raw=stored if stored is not None else []
                     print(f'Historical refresh incomplete {instrument_key}/{api_interval}: {errors}/{len(windows)} windows failed')
             with CANDLE_CACHE_LOCK:
-                CANDLE_CACHE[raw_key]={'candles':raw,'ts':time.time() if raw else time.time()-HISTORY_CACHE_SECONDS+60}
+                CANDLE_CACHE[raw_key]={'candles':raw,'ts':time.time() if raw and not refresh_failed else time.time()-HISTORY_CACHE_SECONDS+60}
         if interval==api_interval: return raw
         derived=aggregate_candles(raw,interval)
         with CANDLE_CACHE_LOCK:
-            CANDLE_CACHE[derived_key]={'candles':derived,'ts':time.time()}
+            CANDLE_CACHE[derived_key]={'candles':derived,'ts':CANDLE_CACHE.get(raw_key, {}).get('ts',time.time())}
         return derived
 
 # ================= DOMAIN-FREE GMAIL SMTP OTP DELIVERY =================
@@ -3705,7 +3707,7 @@ def get_smart_orb():
     except Exception:
         return jsonify({"status": "success", "data": []})
 
-ZONE_ALGORITHM_VERSION = 'v27_exact_pattern_names'
+ZONE_ALGORITHM_VERSION = 'v28_cmp_independent_candidates'
 
 def _zone_store_key(univ_key, tf):
     suffix = ''
@@ -3724,7 +3726,7 @@ ZONE_JOB_TTL = 600
 # Scans run before the user clicks; requests serve stored results immediately.
 # Prewarm is opt-in on local Windows, so it does not spawn per Gunicorn worker.
 PRECOMPUTE_UNIVERSES = tuple(x.strip().upper() for x in os.getenv('SFP_PRECOMPUTE_UNIVERSES', 'FO').split(',') if x.strip())
-PRECOMPUTE_TIMEFRAMES = ('15minute', '125minute', 'month', 'quarter', 'halfyear', 'day', 'week')
+PRECOMPUTE_TIMEFRAMES = ('day', 'week', 'month', 'quarter', 'halfyear', '15minute', '125minute')
 PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '21600'))
 PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
@@ -3748,7 +3750,7 @@ def _begin_zone_job(univ_key, tf, target_universe, force=False):
         job = ZONE_JOBS.get(key)
         if job and not job.get('done'):
             return False
-        if not force and job and time.time() - job['started'] < ZONE_JOB_TTL:
+        if not force and job and time.time() - job.get('finished', job['started']) < (60 if job.get('error') else ZONE_JOB_TTL):
             return False
         quotes = QUOTE_CACHE.get(univ_key, {})
         live_quotes = {x['symbol']: x['ltp'] for x in quotes.get('data', [])} if time.time()-quotes.get('last_updated',0)<90 else {}
@@ -3792,10 +3794,11 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             candles = fetch_historical_candles(item["isin"], tf)
             if not candles or len(candles) < 2: return None
             ltp = live_quotes.get(item["symbol"], max(candles, key=lambda c: str(c[0]))[4] if candles else 0)
-            zones = scan_four_institutional_zones(candles, ltp, item["symbol"], tf)
+            zones = scan_four_institutional_zones(candles, ltp, item["symbol"], tf, apply_cmp_filter=False)
             ema_context = zone_ema20(candles, tf)
             return [{
             "symbol": item["symbol"], "sector": item["sector"], "ltp": ltp,
+            "zonePriceSource": "quote_at_scan" if item["symbol"] in live_quotes else "historical_close",
             "pattern": z["pattern"], "continuationPattern": z.get("continuationPattern"), "bias": z["bias"], "proximal": z["proximal"], "distal": z["distal"],
             "entry": z["entry"], "stopLoss": z["stopLoss"], "risk": z["risk"], "riskPct": z["riskPct"],
             "target1R2": z["target1R2"], "target1R3": z["target1R3"],
@@ -3842,7 +3845,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
         if target_universe and missing_history > len(target_universe) * 0.05:
             with ZONE_JOBS_LOCK:
                 if key in ZONE_JOBS:
-                    ZONE_JOBS[key].update(done=True, error=f"Historical data missing for {missing_history}/{len(target_universe)} stocks; previous snapshot preserved")
+                    ZONE_JOBS[key].update(done=True, finished=time.time(), error=f"Historical data missing for {missing_history}/{len(target_universe)} stocks; previous snapshot preserved")
             print(f"Incomplete zone scan {univ_key}/{tf}: missing history for {missing_history}/{len(target_universe)}")
             return
         # Sort once at completion, after all stock requests finish.
@@ -3869,13 +3872,13 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             entry['last_updated'][tf] = time.time()
         with ZONE_JOBS_LOCK:
             if key in ZONE_JOBS:
-                ZONE_JOBS[key].update(data=results, done=True, completed=len(target_universe))
+                ZONE_JOBS[key].update(data=results, done=True, finished=time.time(), completed=len(target_universe))
         print(f'Zone scan completed {univ_key}/{tf}: {len(results)} zones in {time.time()-started:.1f}s')
     except Exception as exc:
         print('Zone background scan failed:', repr(exc))
         with ZONE_JOBS_LOCK:
             if key in ZONE_JOBS:
-                ZONE_JOBS[key].update(done=True, error='Scan failed; check Render logs')
+                ZONE_JOBS[key].update(done=True, finished=time.time(), error='Scan failed; check Render logs')
 
 # Gunicorn imports this module rather than executing __main__. Enable only with
 # SFP_PRECOMPUTE=1 and ONE Gunicorn worker; otherwise each worker starts its own scans.
@@ -3943,22 +3946,31 @@ def zone_screener():
         cache = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
         cached = cache.get(tf)
         age = time.time() - cache['last_updated'].get(tf, 0)
-    if cached is not None and age < ZONE_JOB_TTL and not force_refresh:
-        cached = [z for z in cached if int(z.get('testCount', 0) or 0) <= 1]
-        return jsonify(status='success', data=cached, done=True, completed=len(target_universe), total=len(target_universe), source='memory')
-    persisted, updated_at = _stored_zone_snapshot(univ_key, tf)
-    if persisted is not None and not force_refresh:
-        persisted = [z for z in persisted if int(z.get('testCount', 0) or 0) <= 1]
-        stale = not updated_at or (datetime.utcnow()-updated_at).total_seconds() >= ZONE_JOB_TTL
-        if stale:
-            _begin_zone_job(univ_key, tf, target_universe)
+    if cached is None:
+        persisted, updated_at = _stored_zone_snapshot(univ_key, tf)
+        if persisted is not None:
+            with ZONE_CACHE_LOCK:
+                cache = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
+                if cache.get(tf) is None:
+                    cache[tf] = persisted
+                    cache['last_updated'][tf] = updated_at.replace(tzinfo=timezone.utc).timestamp() if updated_at else 0
+                cached = cache[tf]
+                age = time.time() - cache['last_updated'].get(tf, 0)
+    if cached is not None:
+        stale = age >= ZONE_JOB_TTL
+        if (stale or force_refresh) and request.args.get('snapshot') != '1':
+            _begin_zone_job(univ_key, tf, target_universe, force=force_refresh)
         with ZONE_JOBS_LOCK:
             job = ZONE_JOBS.get(key)
             refreshing = bool(job and not job.get('done'))
-        if not persisted and stale and job:
-            with ZONE_JOBS_LOCK:
-                return jsonify(status='success', data=[z for z in job['data'] if int(z.get('testCount', 0) or 0) <= 1], done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), source='scan')
-        return jsonify(status='success', data=persisted, done=True, completed=len(target_universe), total=len(target_universe), source='database', stale=stale, refreshing=refreshing, updatedAt=updated_at.isoformat() if updated_at else None)
+            completed = job['completed'] if refreshing else len(target_universe)
+            error = job.get('error') if job and job.get('done') and stale else None
+        return jsonify(status='success', data=[z for z in cached if int(z.get('testCount',0) or 0)<=1],
+                       done=not refreshing, completed=completed, total=len(target_universe), source='memory',
+                       stale=stale or refreshing, refreshing=refreshing, message=error,
+                       updatedAt=datetime.fromtimestamp(time.time()-age, timezone.utc).isoformat() if age < 1e9 else None)
+    if request.args.get('snapshot') == '1':
+        return jsonify(status='success', data=[], done=False, source='snapshot', completed=0, total=len(target_universe))
     _begin_zone_job(univ_key, tf, target_universe, force=force_refresh)
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
@@ -4265,7 +4277,14 @@ def zone_cache_status():
         return jsonify(status='error', message='Unknown universe'), 400
     output = {}
     for tf in PRECOMPUTE_TIMEFRAMES:
-        rows, updated = _stored_zone_snapshot(universe, tf)
+        with ZONE_CACHE_LOCK:
+            entry = ZONE_CACHE.get(universe, {})
+            rows = entry.get(tf)
+            stamp = entry.get('last_updated', {}).get(tf, 0)
+        if rows is not None:
+            updated = datetime.fromtimestamp(stamp, timezone.utc) if stamp else None
+        else:
+            rows, updated = _stored_zone_snapshot(universe, tf)
         with ZONE_JOBS_LOCK:
             job = ZONE_JOBS.get((universe, tf))
             progress = {'completed':job['completed'], 'total':job['total'], 'running':not job['done']} if job else None

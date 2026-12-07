@@ -1286,9 +1286,9 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
                 <option value="tested">Tested Zones</option>
               </select>
               <select id="zones-cmp-distance" aria-label="Maximum distance from current market price" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
-                <option value="nearest" selected>Nearest Zones (within 2%)</option>
+                <option value="nearest">Nearest only per stock (within 2%)</option>
                 <option value="1">Within 1% of CMP</option>
-                <option value="2">Within 2% of CMP</option>
+                <option value="2" selected>All zones within 2% of CMP</option>
                 <option value="5">Within 5% of CMP</option>
                 <option value="10">Within 10% of CMP</option>
                 <option value="20">Within 20% of CMP</option>
@@ -1441,6 +1441,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     let watchlistSymbols = new Set();
     let watchlistReady = false, watchlistBusy = false, watchlistLoading = null;
     const indexPrices = new Map();
+    let zoneIndexQuoteAt = 0;
     let selectedHeatmapSector = null;
     let autoRefreshInterval = null, tickerInterval = null, fetchRequestId = 0;
     let sortColumn = 'pricePct', sortDirection = 'desc';
@@ -1693,7 +1694,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
 
     async function switchUniverse(type) {
       currentUniverse = type;
-      marketStocks = []; sectorsData = []; rawZonesData = [];
+      marketStocks = []; sectorsData = []; rawZonesData = []; msQuoteAt=0;
       selectedHeatmapSector = null;
       await fetchData(); fetchTickerBar();
       if (currentTab === 'zones') fetchZones(currentZoneTF);
@@ -1704,7 +1705,10 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         const res = await fetch(`/api/ticker-bar?universe=${encodeURIComponent(currentUniverse)}&_t=${Date.now()}`, { cache: 'no-store' });
         const json = await res.json();
         if(json.status === 'success' && json.data.length > 0) {
+          indexPrices.clear();
           for (const item of json.data) { if (['NIFTY 50','NIFTY BANK','SENSEX'].includes(item.symbol)) indexPrices.set(item.symbol, Number(String(item.price).replace(/,/g,''))); }
+          zoneIndexQuoteAt = Date.now()/1000;
+          if (currentTab === 'zones' && rawZonesData.length) renderZonesTable();
           const track = document.getElementById('tickerTrack');
           const html = json.data.map(item => `
             <div class="ticker-item">
@@ -1735,6 +1739,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         if (d1.status === 'success') {
           sfDataEverLoaded = true;
           marketStocks = d1.data || []; msQuoteAt=Date.now()/1000;
+          if (currentTab === 'zones' && rawZonesData.length) renderZonesTable();
           document.getElementById('clock').innerText = d1.timestamp || '--:--:--';
           updateKPIs(marketStocks); renderMovers(d1.topGainers, d1.topLosers); renderTable(); sfpUpdateIntelligence();
           if (currentTab === 'watchlist') renderWatchlistTable();
@@ -2122,7 +2127,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           const cached = zoneResponseCache.get(key);
           if (cached && Date.now()-cached.savedAt<ZONE_RESPONSE_TTL_MS) continue;
           try {
-            const res = await fetch(`/api/zone-screener?tf=${encodeURIComponent(tf)}&universe=${encodeURIComponent(universe)}`, {cache:'no-store'});
+            const res = await fetch(`/api/zone-screener?tf=${encodeURIComponent(tf)}&universe=${encodeURIComponent(universe)}&snapshot=1`, {cache:'no-store'});
             const result = await res.json();
             if (res.ok && result.status==='success' && result.done && Array.isArray(result.data)) {
               zoneResponseCache.set(key,{data:result.data,savedAt:Date.now()});
@@ -2140,7 +2145,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     // Refresh the confluence status while the zone screen is open.
     // This only reads completed server snapshots; it never triggers scans.
     setInterval(() => {
-      if (window.sfpLeaving || document.hidden || currentTab !== 'zones') return;
+      if (window.sfpLeaving || document.hidden || currentTab !== 'zones' || zoneScanState?.running) return;
       if (confluencePending.size || confluenceUnavailable.size) {
         checkConfluenceInBackground(currentUniverse, currentZoneTF);
       }
@@ -2189,6 +2194,13 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       setTimeout(() => overlay.remove(), 850);
     }
     let zoneRequestSequence = 0;
+    let zoneScanState = null;
+    function zoneScanNotice(message) {
+      const table = document.getElementById('zones-tbody');
+      let el = document.getElementById('sfp-zone-notice');
+      if (!el && table) { el = document.createElement('div'); el.id='sfp-zone-notice'; el.setAttribute('role','status'); el.style.cssText='font-size:12px;color:var(--muted);padding:7px 12px'; table.closest('table').parentElement.before(el); }
+      if (el) { el.textContent=message || ''; el.hidden=!message; }
+    }
 
     async function fetchZones(tf, btnElement = null, forceRefresh = false) {
       currentZoneTF = tf;
@@ -2200,22 +2212,18 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       if (activeButton) activeButton.classList.add('active');
       const tbody = document.getElementById('zones-tbody');
 
-      rawZonesData = [];
-      const loaderStartedAt = Date.now();
-      const holdLoader = async () => { const remaining = 1250 - (Date.now() - loaderStartedAt); if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining)); };
       const cached = zoneResponseCache.get(cacheKey);
-      if (!forceRefresh && cached && Date.now() - cached.savedAt < ZONE_RESPONSE_TTL_MS) {
-        tbody.innerHTML = zoneLoaderHTML(tf);
-        await holdLoader();
-        if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
-        rawZonesData = cached.data;
+      zoneScanState = {running:true, completed:0, total:0};
+      rawZonesData = cached ? cached.data : [];
+      zoneScanNotice(cached ? 'Showing saved zones · checking for updates…' : 'Starting zone scan…');
+      if (cached && cached.data.length) renderZonesTable();
+      else tbody.innerHTML = zoneLoaderHTML(tf);
+      if (!forceRefresh && cached && Date.now() - cached.savedAt < ZONE_RESPONSE_TTL_MS && !cached.stale) {
+        zoneScanState = {running:false};
+        zoneScanNotice('');
         renderZonesTable();
-        checkConfluenceInBackground(requestUniverse, tf);
         return;
       }
-
-      tbody.innerHTML = zoneLoaderHTML(tf);
-
 
       try {
         const startedAt = Date.now();
@@ -2234,25 +2242,24 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           } finally { clearTimeout(timeout); }
           if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
           if (data.status !== 'success' || !Array.isArray(data.data)) throw new Error(data.message || 'Invalid response');
-          rawZonesData = data.data;
-          if (data.data.length) {
-            await holdLoader();
-            if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
-            renderZonesTable();
-          }
+          zoneScanState = {running:!data.done, completed:data.completed || 0, total:data.total || 0};
+          if (data.data.length || data.done || !cached) rawZonesData = data.data;
+          const stamp = data.updatedAt ? new Date(data.updatedAt).toLocaleString('en-IN') : '';
+          zoneScanNotice(data.stale ? `Saved zones${stamp?' · '+stamp:''} · ${data.refreshing?'refreshing in background':'refresh pending'}` : !data.done ? `Scanning ${tf.toUpperCase()}: ${data.completed || 0}/${data.total || '?'} checked · ${data.data.length} zones so far` : '');
+          if (rawZonesData.length) renderZonesTable();
           if (data.done) {
-            if (data.message) throw new Error(data.message);
-            zoneResponseCache.set(cacheKey, {data: data.data, savedAt: Date.now()});
+            if (data.message) { zoneScanNotice(data.message + (rawZonesData.length ? ' · showing available results' : '')); if (!rawZonesData.length) renderZonesTable(); return; }
+            zoneResponseCache.set(cacheKey, {data: data.data, savedAt: Date.now(), stale:!!data.stale});
             confluenceUnavailable.delete(cacheKey);
             confluencePending.delete(cacheKey);
+            renderZonesTable();
             checkConfluenceInBackground(requestUniverse, tf);
-            if (!data.data.length) { await holdLoader(); if (requestSequence !== zoneRequestSequence) return; }
-            if (!data.data.length) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:2rem;">Scan completed. No matching zones found for ${tf.toUpperCase()}.</td></tr>`;
             return;
           }
           if (data.completed !== previousCompleted) lastProgressAt = Date.now();
           if (Date.now() - lastProgressAt > 180000 || Date.now() - startedAt > 1200000) {
             if (!data.data.length) throw new Error('Scan has not progressed. Reopen this timeframe to resume checking; inspect Render zone scan logs.');
+            zoneScanNotice('Scan still running on server · reopen this timeframe to check progress.');
             return; // Keep partial results; the server job can continue.
           }
           if (data.completed !== previousCompleted || !data.data.length) {
@@ -2267,7 +2274,8 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       } catch (e) {
         if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
         console.error('Zone scan failed:', e);
-        if (!rawZonesData.length) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--red);">⚠️ ${String(e.message || 'Network error')}</td></tr>`;
+        zoneScanNotice('Scan connection interrupted · reopen this timeframe to retry.');
+        if (!rawZonesData.length) { tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--red);">Scan temporarily unavailable. Please retry.</td></tr>'; }
       }
     }
 
@@ -2276,13 +2284,25 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     function szColor(s){return s==='Support'?'var(--green)':s==='Resistance'?'var(--red)':'var(--muted)';}
     function sectorContextHTML(z){const e=z.ema20?.state||'Awaiting scan';const ctx=sectorZoneContext[z.sector];let lines=[];if(ctx)for(const [tf,v] of Object.entries(ctx)){for(const [i,a] of (v.zones||[]).entries()){lines.push(`<button type="button" class="filter-btn" style="font-size:10px;padding:3px 5px;color:${a.bias==='DEMAND'?'var(--green)':'var(--red)'}" onclick="openSectorZone(${rawZonesData.indexOf(z)},'${tf}',${i})">${CONFLUENCE_NAMES[tf]} ${a.bias} · ${v.ema?.state||'Unavailable'}</button>`);}}const msg=!ctx?'Sector context pending / unmapped':Object.values(ctx).some(v=>v.state==='loading')?'Scanning sector…':Object.values(ctx).some(v=>v.state==='unavailable')?'Some sector data unavailable':'No nearby sector zone';const same=ctx?.[currentZoneTF]?.ema?.state||'Unavailable';return `<div style="font-size:11px;white-space:normal;max-width:230px;margin-top:5px"><div style="color:${szColor(e)}">Stock 20 EMA: ${e}</div><div style="color:${szColor(same)}">Sector ${CONFLUENCE_NAMES[currentZoneTF]} EMA: ${same}</div>${lines.join(' ')||msg}</div>`;}
     function openSectorZone(i,tf,j){const z=rawZonesData[i];const a=sectorZoneContext[z?.sector]?.[tf]?.zones?.[j];if(a)openZoneChart(i,a);}
-    setInterval(()=>{if(document.getElementById('view-zones')?.offsetParent!==null)loadSectorContext();},15000);
+    setInterval(()=>{if(!document.hidden && currentTab==='zones' && !zoneScanState?.running)loadSectorContext();},15000);
     function renderZonesTable() {
-      loadSectorContext();
+      if (!zoneScanState?.running) loadSectorContext();
       const searchVal = document.getElementById('zones-search').value.toLowerCase().trim();
-      const livePrices = new Map([...indexPrices, ...marketStocks.map(s => [s.symbol, Number(s.ltp)])]);
-      const priceFor = z => livePrices.get(z.symbol) > 0 ? livePrices.get(z.symbol) : Number(z.ltp);
-      let filteredZones = [...rawZonesData];
+      const now = Date.now()/1000;
+      const livePrices = new Map([
+        ...(now-zoneIndexQuoteAt < 90 ? indexPrices : []),
+        ...(now-msQuoteAt < 90 ? marketStocks.map(s => [s.symbol, Number(s.ltp)]) : [])
+      ]);
+      const priceFor = z => Number(livePrices.get(z.symbol));
+      const validBand = z => {
+        const p=Number(z.proximal), d=Number(z.distal);
+        return Number.isFinite(p) && Number.isFinite(d) && p>0 && d>0 && ((z.bias==='DEMAND' && p>d) || (z.bias==='SUPPLY' && d>p));
+      };
+      const validSide = z => {
+        const cmp=priceFor(z);
+        return !(cmp>0) || (z.bias==='DEMAND' ? cmp>=Number(z.distal) : cmp<=Number(z.distal));
+      };
+      let filteredZones = rawZonesData.filter(z => validBand(z) && validSide(z) && [0,1].includes(Number(z.testCount)));
 
       if (searchVal) {
         filteredZones = filteredZones.filter(z => z.symbol.toLowerCase().includes(searchVal) || (z.sector && z.sector.toLowerCase().includes(searchVal)));
@@ -2311,12 +2331,10 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       function cmpDistance(z) {
         const cmp = priceFor(z), proximal = Number(z.proximal), distal = Number(z.distal);
         if (!(cmp > 0) || !(proximal > 0) || !(distal > 0)) return Infinity;
-        if (cmp >= Math.min(proximal, distal) && cmp <= Math.max(proximal, distal)) return 0;
-        if (z.bias === 'DEMAND') return proximal <= cmp ? (cmp - proximal) / cmp * 100 : Infinity;
-        if (z.bias === 'SUPPLY') return proximal >= cmp ? (proximal - cmp) / cmp * 100 : Infinity;
-        return Infinity;
+        if (!validBand(z) || !validSide(z)) return Infinity;
+        return Math.abs(cmp-proximal)/cmp*100;
       }
-      // All Zones must not discard historical zones based on CMP direction.
+      // Near modes require a recent quote and a valid price side; All includes unpriced candidates with an explicit label.
       if (distanceSetting !== 'all') filteredZones = filteredZones.filter(z => Number.isFinite(cmpDistance(z)));
       filteredZones.sort((a, b) => cmpDistance(a) - cmpDistance(b) || a.symbol.localeCompare(b.symbol));
       if (distanceSetting === 'nearest') {
@@ -2336,7 +2354,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
 
       const tbody = document.getElementById('zones-tbody');
       if (!filteredZones.length) {
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">No matching zones found.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">${zoneScanState?.running ? `Scanning ${zoneScanState.completed}/${zoneScanState.total || '?'} stocks · no matching zones yet` : (rawZonesData.length && !rawZonesData.some(z => priceFor(z)>0) && distanceSetting !== 'all' ? 'Waiting for current market prices · proximity filtering will update automatically' : 'No matching zones found.')}</td></tr>`;
         return;
       }
 
@@ -2345,10 +2363,10 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           <td>${sfpStar(z.symbol)}<button type="button" class="stock-link" style="background:none;border:0;font-weight:700;cursor:pointer" onclick="openZoneChart(${rawZonesData.indexOf(z)})">${z.symbol}</button>${sfpNewsBadge(z.symbol)}<div style="font-size:0.65rem; color:var(--muted);">${z.sector || ''}</div>${sectorContextHTML(z)}</td>
           <td><span class="${z.bias === 'DEMAND' ? 'badge-demand' : 'badge-supply'} badge">${z.bias}</span></td>
           <td style="font-weight:700;">${z.pattern}</td>
-          <td>₹${priceFor(z).toFixed(2)}<div style="font-size:.65rem">${Number.isFinite(cmpDistance(z)) ? cmpDistance(z).toFixed(2)+'% away' : 'Outside valid side'}</div></td>
+          <td>${priceFor(z)>0 ? '₹'+priceFor(z).toFixed(2) : '—'}<div style="font-size:.65rem">${Number.isFinite(cmpDistance(z)) ? cmpDistance(z).toFixed(2)+'% from proximal' : 'Current quote unavailable'}</div></td>
           <td style="font-weight:700; color:${z.bias === 'DEMAND' ? 'var(--green)' : 'var(--red)'};">₹${Number(z.proximal || 0).toFixed(2)}</td>
           <td style="color:var(--strong-text);">₹${Number(z.distal || 0).toFixed(2)}</td>
-          <td><span class="badge ${z.status.includes('In Zone') ? 'badge-gold' : 'badge-muted'}">${z.status}</span></td>
+          <td><span class="badge ${priceFor(z)>=Math.min(z.proximal,z.distal)&&priceFor(z)<=Math.max(z.proximal,z.distal) ? 'badge-gold' : 'badge-muted'}">${priceFor(z)>=Math.min(z.proximal,z.distal)&&priceFor(z)<=Math.max(z.proximal,z.distal) ? '🎯 In Zone · ' : ''}${Number(z.testCount)===0?'Untested (Fresh)':'Tested (1x)'}</span></td>
           <td style="min-width:180px;white-space:normal;line-height:1.9">${zoneActionHTML(z)} <button class="filter-btn" onclick="zoneAlertOpen(${rawZonesData.indexOf(z)})">🔔 Set Alert</button></td>
         </tr>
       `).join('');

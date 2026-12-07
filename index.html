@@ -1449,19 +1449,27 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     // Official company website favicons. Unknown symbols retain the initials badge.
     // Using explicit symbol-to-domain mappings prevents incorrect company logos.
 
+    const sfpLogoDomains = {"RELIANCE":"ril.com","ONGC":"ongcindia.com","OIL":"oil-india.com","BPCL":"bharatpetroleum.in","IOC":"iocl.com","HINDPETRO":"hindustanpetroleum.com","HPCL":"hindustanpetroleum.com","POWERGRID":"powergrid.in","NTPC":"ntpc.co.in","TATAPOWER":"tatapower.com","ADANIPOWER":"adanipower.com","ADANIGREEN":"adanigreenenergy.com","ADANIENSOL":"adanienergysolutions.com","ADANIENT":"adanienterprises.com","COALINDIA":"coalindia.in","GAIL":"gailonline.com","IREDA":"ireda.in","SUZLON":"suzlon.com","JSWENERGY":"jswenergy.in","NHPC":"nhpcindia.com","SJVN":"sjvn.nic.in","NLCINDIA":"nlcindia.in","CESC":"cesc.co.in","TORNTPOWER":"torrentpower.com","CGPOWER":"cgglobal.com","BHEL":"bhel.com","IEX":"iexindia.com","POWERINDIA":"hitachienergy.com","WAAREEENER":"waaree.com","INOXWIND":"inoxwind.com","PREMIERENE":"premierenergies.com","PETRONET":"petronetlng.in","GUJGASLTD":"gujaratgas.com","MGL":"mahanagargas.com","IGL":"iglonline.net","AEGISLOG":"aegisindia.com","CASTROLIND":"castrol.com","HDFCBANK":"hdfcbank.com","ICICIBANK":"icicibank.com","SBIN":"sbi.co.in","AXISBANK":"axisbank.com","KOTAKBANK":"kotak.com","INDUSINDBK":"indusind.com","BANKBARODA":"bankofbaroda.in","PNB":"pnbindia.in","CANBK":"canarabank.com","INFY":"infosys.com","TCS":"tcs.com","WIPRO":"wipro.com","HCLTECH":"hcltech.com","TECHM":"techmahindra.com","LTIM":"ltimindtree.com","PERSISTENT":"persistent.com","TATAMOTORS":"tatamotors.com","MARUTI":"marutisuzuki.com","M_M":"mahindra.com","EICHERMOT":"eicher.in","BAJAJ_AUTO":"bajajauto.com","HEROMOTOCO":"heromotocorp.com","BHARTIARTL":"airtel.in","ITC":"itcportal.com","HINDUNILVR":"hul.co.in","TITAN":"titancompany.in","ASIANPAINT":"asianpaints.com","ULTRACEMCO":"ultratechcement.com","SUNPHARMA":"sunpharma.com","DRREDDY":"drreddys.com","CIPLA":"cipla.com","APOLLOHOSP":"apollohospitals.com","DIVISLAB":"divislabs.com","TATASTEEL":"tatasteel.com","JSWSTEEL":"jsw.in","HINDALCO":"hindalco.com","BAJFINANCE":"bajajfinserv.in","BAJAJFINSV":"bajajfinserv.in","HDFCLIFE":"hdfclife.com","SBILIFE":"sbilife.co.in","DMART":"dmartindia.com","TRENT":"trentlimited.com","ZOMATO":"eternal.com","ETERNAL":"eternal.com","INDIGO":"goindigo.in","GODREJPROP":"godrejproperties.com","DLF":"dlf.in","LODHA":"lodhagroup.com","LT":"larsentoubro.com","BEL":"bel-india.in","HAL":"hal-india.co.in","GRASIM":"grasim.com","PIDILITIND":"pidilite.com","BRITANNIA":"britannia.co.in","NESTLEIND":"nestle.in","DABUR":"dabur.com","TATACONSUM":"tataconsumer.com","MAXHEALTH":"maxhealthcare.in","PPLPHARMA":"piramalpharma.com","FORTIS":"fortishealthcare.com","MANKIND":"mankindpharma.com","ALKEM":"alkemlabs.com","GLENMARK":"glenmarkpharma.com","LUPIN":"lupin.com","TORNTPHARM":"torrentpharma.com","BIOCON":"biocon.com","AUROPHARMA":"aurobindo.com","ZYDUSLIFE":"zyduslife.com","LAURUSLABS":"lauruslabs.com","ABB":"new.abb.com","ASTRAL":"astralltd.com","BDL":"bdl-india.in","COFORGE":"coforge.com","OFSS":"oracle.com","MPHASIS":"mphasis.com","KPITTECH":"kpit.com","CAMS":"camsonline.com","CDSL":"cdslindia.com","BSE":"bseindia.com","MCX":"mcxindia.com","IRFC":"irfc.co.in","RVNL":"rvnl.org","JIOFIN":"jfs.in","ANGELONE":"angelone.in","NYKAA":"nykaa.com","VBL":"varunbeverages.com","MARICO":"marico.com","COLPAL":"colgatepalmolive.co.in","JUBLFOOD":"jublfood.com","GODREJCP":"godrejcp.com","AUBANK":"aubank.in","FEDERALBNK":"federalbank.co.in","IDFCFIRSTB":"idfcfirstbank.com","UNIONBANK":"unionbankofindia.co.in","YESBANK":"yesbank.in","RBLBANK":"rblbank.com","BANDHANBNK":"bandhanbank.com","BANKINDIA":"bankofindia.co.in","INDIANB":"indianbank.in","MUTHOOTFIN":"muthootfinance.com","MANAPPURAM":"manappuram.com","LTF":"ltfinance.com","RECLTD":"recindia.nic.in","PFC":"pfcindia.com","SHRIRAMFIN":"shriramfinance.in","CHOLAFIN":"cholamandalam.com","POLICYBZR":"policybazaar.com","PAYTM":"paytm.com","KFINTECH":"kfintech.com","HDFCAMC":"hdfcfund.com","ICICIPRULI":"iciciprulife.com","ICICIGI":"icicilombard.com","MOTHERSON":"motherson.com","TVSMOTOR":"tvsmotor.com","BALKRISIND":"bkt-tires.com","BOSCHLTD":"bosch.in","ASHOKLEY":"ashokleyland.com","M_AND_M":"mahindra.com","UNOMINDA":"unominda.com","TIINDIA":"tiiindia.com","SIEMENS":"siemens.com","HAVELLS":"havells.com","VOLTAS":"voltas.com","POLYCAB":"polycab.com","KEI":"kei-ind.com","DIXON":"dixoninfo.com","CUMMINSIND":"cummins.com","MAZDOCK":"mazagondock.in","COCHINSHIP":"cochinshipyard.in","SOLARINDS":"solargroup.com","INDHOTEL":"ihcltata.com","CONCOR":"concorindia.co.in","DELHIVERY":"delhivery.com","NAUKRI":"infoedge.in","INDUSTOWER":"industowers.com","IDEA":"myvi.in","PAGEIND":"jockey.in","SWIGGY":"swiggy.com","ATHER":"atherenergy.com","SAGILITY":"sagilityhealth.com","HYUNDAI":"hyundai.com","FORCEMOT":"forcemotors.com","TMPV":"tatamotors.com","TMCV":"tatamotors.com","SONACOMS":"sonacomstar.com","LTM":"ltimindtree.com","TMPVL":"tatamotors.com","M&M":"mahindra.com","BAJAJ-AUTO":"bajajauto.com"};
     function getStockLogoUrl(symbol) {
       const key = String(symbol || '').trim().toUpperCase();
-      return key ? `/api/company-logo/${encodeURIComponent(key)}` : '';
+      const domain = sfpLogoDomains[key];
+      return domain ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128` : '';
     }
-
+    function sfpLogoFallback(img) {
+      const domain = img.dataset.domain;
+      if (img.dataset.stage === '0' && domain) {
+        img.dataset.stage = '1';
+        img.src = `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`;
+      } else { img.remove(); }
+    }
     function createStockLogoMarkup(symbol) {
       const safeSymbol = String(symbol || '').replace(/[^A-Za-z0-9&._-]/g, '');
       const initials = safeSymbol.slice(0, 3).toUpperCase();
       const badge = `<span class="tile-logo-badge" aria-hidden="true">${initials}</span>`;
       const url = getStockLogoUrl(symbol);
       if (!url) return badge;
-      // Display the initials until a real image successfully loads.
-      return `<span class="tile-logo-shell">${badge}<img src="${url}" class="tile-logo" alt="${safeSymbol} logo" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.classList.add('tile-logo-ready')" onerror="this.remove()"></span>`;
+      const domain = sfpLogoDomains[String(symbol).trim().toUpperCase()];
+      return `<span class="tile-logo-shell">${badge}<img src="${url}" data-domain="${domain}" data-stage="0" class="tile-logo" alt="${safeSymbol} logo" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.classList.add('tile-logo-ready')" onerror="sfpLogoFallback(this)"></span>`;
     }
 
     document.addEventListener("DOMContentLoaded", () => {
@@ -1740,7 +1748,6 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       const reqId = ++fetchRequestId, reqUniv = currentUniverse;
       try {
         const valid = () => reqId === fetchRequestId && reqUniv === currentUniverse;
-        const stockTask = (async () => {
         const res1 = await fetch(`/api/screener?filter=ALL&universe=${encodeURIComponent(reqUniv)}&_t=${Date.now()}`, {cache:'no-store'});
         const d1 = await res1.json();
         if (!valid()) return;
@@ -1753,10 +1760,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           if (currentTab === 'watchlist') renderWatchlistTable();
           sfpRefreshOI();
         }
-        })();
-        const sectorTask = (async () => {
-        const res2 = await fetch(`/api/sectors?universe=${encodeURIComponent(reqUniv)}&_t=${Date.now()}`, {cache:'no-store'});
-        const d2 = await res2.json();
+        const d2 = d1.sectorSummary || (d1.status === 'success' ? await (await fetch(`/api/sectors?universe=${encodeURIComponent(reqUniv)}`, {cache:'no-store'})).json() : {});
         if (!valid()) return;
         if (d2.status === 'success') {
           sectorsData = d2.data || [];
@@ -1769,9 +1773,6 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           }
         }
         if (currentTab === 'sec') renderSectors();
-        })();
-        const results = await Promise.allSettled([stockTask, sectorTask]);
-        if (valid() && results.some(r => r.status === 'rejected')) throw new Error('Partial feed failure');
       } catch(e) { const status=document.getElementById('sfp-feed-status'); if(status) status.textContent='Unable to refresh stock data. Existing values may be stale.'; }
       finally { if(reqId === fetchRequestId) sfpQuoteInFlight = null; }
     }
@@ -2045,6 +2046,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         const topBullStock = validStocks.find(s => Number(s.pricePct) > 0)?.symbol;
         const topBearStock = [...validStocks].reverse().find(s => Number(s.pricePct) < 0)?.symbol;
 
+        const oldLogos = new Map(Array.from(heatmapContainer.querySelectorAll("img.tile-logo-ready")).map(img => [img.alt, img]));
         heatmapContainer.innerHTML = sectorStocks.map(s => {
           const pct = Number(s.pricePct || 0);
           const tileTone = (pct < 0 ? 'heatmap-negative' : 'heatmap-positive') + ((pct > 0 && s.symbol === topBullStock) || (pct < 0 && s.symbol === topBearStock) ? ' heatmap-momentum' : '');
@@ -2058,6 +2060,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
             </a></div>
           `;
         }).join('') || `<div style="color: var(--muted); padding: 1rem;">No stocks found.</div>`;
+        heatmapContainer.querySelectorAll('img.tile-logo').forEach(img => { const old = oldLogos.get(img.alt); if(old) img.replaceWith(old); });
       } else {
         headerTitle.innerText = `🟩 Sector Heatmap`;
         resetBtn.style.display = 'none';

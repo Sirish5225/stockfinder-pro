@@ -31,7 +31,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from flask import Flask, jsonify, request, send_from_directory, render_template_string, redirect, url_for, session
+from flask import Flask, jsonify, request, send_from_directory, render_template_string, redirect, url_for, session, g
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import create_engine, text
@@ -262,6 +262,15 @@ RAZORPAY_KEY_ID = os.getenv('RAZORPAY_KEY_ID', "").strip()
 RAZORPAY_KEY_SECRET = os.getenv('RAZORPAY_KEY_SECRET', "").strip()
 
 def current_user():
+    key = (session.get('user'), session.get('device_token'))
+    if getattr(g, '_sfp_user_key', None) == key:
+        return g._sfp_user
+    user = _current_user_uncached()
+    g._sfp_user_key, g._sfp_user = key, user
+    return user
+
+
+def _current_user_uncached():
     email = session.get('user')
     token = session.get('device_token')
     if not email or not token:
@@ -4679,13 +4688,17 @@ def screener():
         elif filter_val == "VOL_SHOCKER": filtered = [x for x in filtered if x.get("volMultiplier", 0) >= 1.5]
         else: filtered = [x for x in filtered if x.get("buildup", "").lower() == filter_val.lower()]
     if search_val: filtered = [x for x in filtered if search_val in x["symbol"].lower() or search_val in x["name"].lower()]
-    return jsonify({"status": "success", "universe": univ_type, "timestamp": datetime.now(pytz.timezone("Asia/Kolkata")).strftime("%H:%M:%S"), "count": len(filtered), "data": filtered, "topGainers": top_gainers, "topLosers": top_losers})
+    return jsonify({"status": "success", "universe": univ_type, "timestamp": datetime.now(pytz.timezone("Asia/Kolkata")).strftime("%H:%M:%S"), "count": len(filtered), "data": filtered, "topGainers": top_gainers, "topLosers": top_losers, "sectorSummary": _sector_summary(stocks, univ_type)})
 
 @app.route("/api/sectors", methods=["GET"])
 def get_sectors():
     univ_type = request.args.get("universe", "FO").upper()
     stocks = fetch_live_upstox_quotes(univ_type)
     if isinstance(stocks, dict) and "error" in stocks: return jsonify({"status": "error", "message": stocks["error"]})
+    return jsonify(_sector_summary(stocks, univ_type))
+
+
+def _sector_summary(stocks, univ_type):
     target_stocks = [s for s in stocks if s.get("is_fo", True)] if univ_type == "FO" else stocks
     sec_map = defaultdict(lambda: {"stocks": 0, "total_pct": 0.0, "total_vol": 0, "advances": 0, "declines": 0})
     total_vol = total_adv = total_dec = 0
@@ -4701,7 +4714,7 @@ def get_sectors():
         else: sec_map[sec]["declines"] += 1
     summary = [{"sector": sec, "avgChange": round(val["total_pct"] / val["stocks"], 2) if val["stocks"] > 0 else 0.0, "stocksCount": val["stocks"], "advances": val["advances"], "declines": val["declines"], "totalVolume": val["total_vol"]} for sec, val in sec_map.items()]
     summary.sort(key=lambda x: x["avgChange"], reverse=True)
-    return jsonify({"status": "success", "universe": univ_type, "data": summary, "marketBreadth": {"totalVolume": total_vol, "advances": total_adv, "declines": total_dec}})
+    return {"status": "success", "universe": univ_type, "data": summary, "marketBreadth": {"totalVolume": total_vol, "advances": total_adv, "declines": total_dec}}
 
 
 # Market pulse: Upstox index quotes and optional Brent feed.

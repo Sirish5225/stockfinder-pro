@@ -1665,6 +1665,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       if (main) main.scrollTop = 0;
     }
     function switchTab(tab) {
+      if (currentTab === 'zones' && tab !== 'zones') zoneRequestSequence++;
       currentTab = tab;
       if (typeof sfpHighlightSidebar === "function") sfpHighlightSidebar(tab);
       document.querySelectorAll('.sfp-main-tab').forEach(btn => btn.classList.toggle('is-active', btn.dataset.sfpTab === (tab === 'scr' ? 'stocks' : tab)));
@@ -1717,28 +1718,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       } catch(e) {}
     }
 
-    let sfpOiPolling = false;
-    async function sfpRefreshOI() {
-      if (window.sfpLeaving || document.hidden || sfpOiPolling || !marketStocks.length) return;
-      sfpOiPolling = true;
-      const universe = currentUniverse;
-      try {
-        const res = await fetch('/api/oi-snapshot', {cache:'no-store'});
-        const payload = await res.json();
-        if (universe !== currentUniverse || payload.status !== 'success' || !payload.count) return;
-        const fields = ['oi','prevOi','oiContract','oiExpiry','prevOiSource','oiSource','oiPct','futuresLtp','futuresPrevClose','futuresPricePct','previousSessionDate','buildup'];
-        for (const stock of marketStocks) {
-          const info = payload.data[String(stock.symbol).trim().toUpperCase()];
-          if (!info) continue;
-          for (const key of fields) stock[key] = info[key] ?? null;
-          stock.oiVerified = info.oiPct != null && info.futuresPricePct != null;
-        }
-        updateKPIs(marketStocks); if(currentTab === 'scr' && !document.getElementById('sfp-pane-stocks').hidden) renderTable(); sfpUpdateIntelligence();
-        if (currentTab === 'watchlist') renderWatchlistTable();
-      } catch(e) { console.warn('OI snapshot unavailable'); }
-      finally { sfpOiPolling = false; }
-    }
-    setInterval(sfpRefreshOI, 5000);
+    // OI fields are already included in /api/screener; no separate snapshot request.
 
     let sfpQuoteInFlight = null;
     async function fetchData() {
@@ -1758,7 +1738,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           document.getElementById('clock').innerText = d1.timestamp || '--:--:--';
           updateKPIs(marketStocks); renderMovers(d1.topGainers, d1.topLosers); renderTable(); sfpUpdateIntelligence();
           if (currentTab === 'watchlist') renderWatchlistTable();
-          sfpRefreshOI();
+          // OI is refreshed with the shared market quote response.
         }
         const d2 = d1.sectorSummary || (d1.status === 'success' ? await (await fetch(`/api/sectors?universe=${encodeURIComponent(reqUniv)}`, {cache:'no-store'})).json() : {});
         if (!valid()) return;
@@ -2240,6 +2220,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       try {
         const startedAt = Date.now();
         let previousCompleted = -1;
+        let lastProgressAt = startedAt;
         while (true) {
           if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
           const url = `/api/zone-screener?tf=${encodeURIComponent(tf)}&universe=${encodeURIComponent(requestUniverse)}${forceRefresh && previousCompleted === -1 ? '&refresh=1' : ''}`;
@@ -2269,9 +2250,10 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
             if (!data.data.length) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:2rem;">Scan completed. No matching zones found for ${tf.toUpperCase()}.</td></tr>`;
             return;
           }
-          if (Date.now() - startedAt > 120000) {
-            if (!data.data.length) throw new Error('Scan timed out after 2 minutes. Check Render logs / Upstox API.');
-            return; // Keep the partial results visible rather than spinning forever.
+          if (data.completed !== previousCompleted) lastProgressAt = Date.now();
+          if (Date.now() - lastProgressAt > 180000 || Date.now() - startedAt > 1200000) {
+            if (!data.data.length) throw new Error('Scan has not progressed. Reopen this timeframe to resume checking; inspect Render zone scan logs.');
+            return; // Keep partial results; the server job can continue.
           }
           if (data.completed !== previousCompleted || !data.data.length) {
             previousCompleted = data.completed;
@@ -2280,7 +2262,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
             const status = document.getElementById('zone-scan-progress');
             if (status) status.textContent = msg;
           }
-          await new Promise(resolve => setTimeout(resolve, 1500));
+          await new Promise(resolve => setTimeout(resolve, 3000));
         }
       } catch (e) {
         if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
@@ -2435,9 +2417,9 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     }
     async function sfpFetchNewsStatuses() {
       sfpNewsTimer = null;
-      if (sfpNewsBusy || document.hidden) { sfpNewsTimer = setTimeout(sfpFetchNewsStatuses, 5000); return; }
+      if (sfpNewsBusy || document.hidden || window.sfpLeaving) { sfpNewsTimer = setTimeout(sfpFetchNewsStatuses, 5000); return; }
       sfpEnsureChartLinks();
-      const links = [...document.querySelectorAll('a.stock-link')];
+      const links = [...document.querySelectorAll('a.stock-link')].filter(a => a.getClientRects().length > 0);
       const symbolsAll = [...new Set(links.map(a => {
         const m = (a.getAttribute('href') || '').match(/NSE(?:%3A|:)([A-Z0-9&.-]+)/i);
         return m ? m[1].toUpperCase() : null;

@@ -2104,6 +2104,9 @@ def fetch_historical_candles(instrument_key, interval):
                     except (ValueError, TypeError):
                         begin = max(oldest, today-timedelta(days=65))
                     windows = [(begin,today)]
+                elif api_interval in ('week', 'month'):
+                    # Upstox V2 weekly/monthly supports a ten-year request window.
+                    windows = [(oldest, today)]
                 else:
                     end_date = today
                     while end_date >= oldest:
@@ -3780,6 +3783,7 @@ def start_zone_precompute():
 
 def _zone_scan_background(key, tf, target_universe, live_quotes):
     started = time.time()
+    app.logger.warning('Zone scan started %s: %s instruments', key, len(target_universe))
     results = []
     missing_history = 0
     univ_key = key[0]
@@ -3830,6 +3834,8 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
                     job = ZONE_JOBS.get(key)
                     if job:
                         job['completed'] += 1
+                        if job['completed'] == 1 or job['completed'] % 25 == 0:
+                            app.logger.warning('Zone scan %s: %s/%s completed; missing=%s; elapsed=%.1fs', key, job['completed'], job['total'], missing_history, time.time()-started)
                         if found:
                             job['data'].extend(found)
         # Do not replace a known-good snapshot with a severely incomplete scan.

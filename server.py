@@ -824,7 +824,7 @@ def refresh_fo_universe():
                 if 'ZONE_JOBS' in globals():
                     with ZONE_JOBS_LOCK:
                         for job in ZONE_JOBS.values():
-                            if job.get('done'): job['started'] = 0
+                            if job.get('done'): job['started'] = job['finished'] = 0
                 with ZONE_CACHE_LOCK:
                     for entry in ZONE_CACHE.values():
                         entry.clear(); entry['last_updated'] = {}
@@ -1488,10 +1488,21 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         return zones
     # Reject malformed rows before indexing or calculating metrics.
     valid_rows = []
+    candle_stamps = {}
     for row in candles:
         try:
-            if not isinstance(row, (list, tuple)) or len(row) < 5 or pd.isna(pd.to_datetime(row[0], errors='coerce')):
+            if not isinstance(row, (list, tuple)) or len(row) < 5:
                 continue
+            stamp_key = str(row[0])
+            stamp = candle_stamps.get(stamp_key)
+            if stamp is None:
+                try:
+                    # Upstox candle stamps are ISO-8601 strings.
+                    stamp = datetime.fromisoformat(row[0]) if isinstance(row[0], str) else pd.to_datetime(row[0], errors='coerce')
+                except (ValueError, TypeError):
+                    stamp = pd.to_datetime(row[0], errors='coerce')
+                if pd.isna(stamp): continue
+                candle_stamps[stamp_key] = stamp
             if not all(math.isfinite(float(v)) for v in row[1:5]):
                 continue
             valid_rows.append(row)
@@ -1506,7 +1517,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         now_ist = datetime.now(pytz.timezone('Asia/Kolkata'))
         today = now_ist.date()
         if now_ist.time() < datetime.strptime('15:30', '%H:%M').time():
-            candles = [c for c in candles if pd.to_datetime(c[0], errors='coerce').date() < today]
+            candles = [c for c in candles if candle_stamps[str(c[0])].date() < today]
 
     # A forming monthly candle is not a confirmed leg-in, base, or leg-out.
     # Derived quarterly/half-yearly candles are already restricted to completed periods.
@@ -1514,7 +1525,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         now_ist = datetime.now(pytz.timezone('Asia/Kolkata'))
         completed = []
         for candle in candles:
-            stamp = pd.to_datetime(candle[0], errors='coerce')
+            stamp = candle_stamps[str(candle[0])]
             if pd.isna(stamp):
                 continue
             if (int(stamp.year), int(stamp.month)) < (now_ist.year, now_ist.month):
@@ -1530,7 +1541,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         monday = today_ist - timedelta(days=today_ist.weekday())
         completed = []
         for candle in candles:
-            stamp = pd.to_datetime(candle[0], errors='coerce')
+            stamp = candle_stamps[str(candle[0])]
             if pd.isna(stamp):
                 continue
             # Upstox weekly stamps normally identify the beginning of the week.
@@ -1956,6 +1967,42 @@ HISTORY_FETCH_LOCKS_GUARD = threading.Lock()
 HISTORY_CACHE_SECONDS = int(os.getenv("SFP_HISTORY_CACHE_SECONDS", str(4 * 3600)))
 HISTORY_YEARS = 4
 
+# Zone scans use completed candles. A fresh completed period, not a ten-minute
+# timer, determines whether daily/higher-timeframe candidates need rebuilding.
+_ZONE_IST = pytz.timezone('Asia/Kolkata')
+_ZONE_LONG_TFS = frozenset(('day','week','month','quarter','halfyear','year'))
+def _zone_period_marker(tf, stamp):
+    now = datetime.fromtimestamp(float(stamp), _ZONE_IST)
+    today = now.date()
+    closed = (now.hour, now.minute) >= (15,30)
+    if tf == 'day':
+        day = today if closed else today-timedelta(days=1)
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+        return day.isoformat()+(':early' if day==today and (now.hour,now.minute)<(16,0) else ':settled')
+    if tf == 'week':
+        monday = today-timedelta(days=today.weekday())
+        if not (today.weekday() >= 5 or (today.weekday()==4 and closed)):
+            monday -= timedelta(days=7)
+        return monday.isoformat()+(':early' if today.weekday()==4 and closed and (now.hour,now.minute)<(16,0) else ':settled')
+    period = {'month':1,'quarter':3,'halfyear':6,'year':12}.get(tf)
+    if period:
+        month_number = today.year*12+today.month-1
+        return str((month_number//period)*period-period)
+    return None
+
+def _zone_snapshot_fresh(tf, stamp, now=None):
+    now = time.time() if now is None else now
+    if not stamp or stamp > now+60:
+        return False
+    if tf in _ZONE_LONG_TFS:
+        return now-stamp < 48*3600 and _zone_period_marker(tf, stamp) == _zone_period_marker(tf, now)
+    return now-stamp < 600
+
+def _zone_epoch(updated):
+    if updated is None: return 0
+    return (updated.replace(tzinfo=timezone.utc) if updated.tzinfo is None else updated).timestamp()
+
 # Rebuildable market data is isolated from the account PostgreSQL database.
 # Render's default filesystem is ephemeral; mount a persistent disk if cache
 # survival across deploys is required. No user/account data is stored here.
@@ -1992,12 +2039,12 @@ def _market_cache_read(kind, key, prefix=False):
         app.logger.warning('Local market cache read: %s', type(exc).__name__)
     return None, None
 
-def _market_cache_write(kind, key, data):
+def _market_cache_write(kind, key, data, updated_at=None):
     try:
         with MARKET_CACHE_LOCK:
             conn = _market_cache_connect()
             try:
-                conn.execute('INSERT INTO market_cache(kind,cache_key,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(kind,cache_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at', (kind,key,json.dumps(data,separators=(',',':')),datetime.utcnow().isoformat()))
+                conn.execute('INSERT INTO market_cache(kind,cache_key,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(kind,cache_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at', (kind,key,json.dumps(data,separators=(',',':')),(updated_at or datetime.utcnow()).isoformat()))
                 if kind == 'oi':
                     conn.execute('DELETE FROM market_cache WHERE kind=? AND updated_at<?', ('oi',(datetime.utcnow()-timedelta(days=7)).isoformat()))
                 conn.commit()
@@ -2080,7 +2127,9 @@ def fetch_historical_candles(instrument_key, interval):
     def memory_get(key):
         with CANDLE_CACHE_LOCK:
             entry = CANDLE_CACHE.get(key)
-            return entry['candles'] if entry and time.time()-entry['ts'] < HISTORY_CACHE_SECONDS else None
+            now = time.time()
+            if entry and now < entry.get('retry_after',0): return entry['candles']
+            return entry['candles'] if entry and now-entry['ts'] < HISTORY_CACHE_SECONDS and (api_interval not in _ZONE_LONG_TFS or _zone_snapshot_fresh(api_interval,entry['ts'],now)) else None
     cached = memory_get(derived_key)
     if cached is not None:
         return cached
@@ -2091,11 +2140,12 @@ def fetch_historical_candles(instrument_key, interval):
         refresh_failed = False
         if raw is None:
             stored, updated_at = _read_stored_candles(raw_key)
-            fresh = stored is not None and updated_at is not None and (datetime.utcnow()-updated_at).total_seconds() < HISTORY_CACHE_SECONDS
+            fresh = stored is not None and updated_at is not None and time.time()-_zone_epoch(updated_at) < HISTORY_CACHE_SECONDS and (api_interval not in _ZONE_LONG_TFS or _zone_snapshot_fresh(api_interval,_zone_epoch(updated_at)))
             if fresh:
                 raw = stored
             else:
-                today = datetime.now(pytz.timezone('Asia/Kolkata')).date()
+                history_started=time.time()
+                today = datetime.fromtimestamp(history_started,_ZONE_IST).date()
                 oldest = today - timedelta(days=1461)
                 windows = []
                 if stored:
@@ -2141,17 +2191,19 @@ def fetch_historical_candles(instrument_key, interval):
                     by_stamp={str(c[0]):c for c in (stored or []) if isinstance(c, (list, tuple)) and len(c)>=6}
                     by_stamp.update({str(c[0]):c for c in downloaded if isinstance(c, (list, tuple)) and len(c)>=6})
                     raw=[by_stamp[k] for k in sorted(by_stamp)]
-                    if raw: _save_stored_candles(raw_key,raw)
+                    if raw: _market_cache_write('candles',raw_key,raw,updated_at=datetime.fromtimestamp(history_started,timezone.utc).replace(tzinfo=None))
                 else:
                     refresh_failed = True
                     raw=stored if stored is not None else []
                     print(f'Historical refresh incomplete {instrument_key}/{api_interval}: {errors}/{len(windows)} windows failed')
             with CANDLE_CACHE_LOCK:
-                CANDLE_CACHE[raw_key]={'candles':raw,'ts':time.time() if raw and not refresh_failed else time.time()-HISTORY_CACHE_SECONDS+60}
+                CANDLE_CACHE[raw_key]={'candles':raw,'ts':_zone_epoch(updated_at) if fresh else history_started, 'retry_after':time.time()+60 if refresh_failed or not raw else 0}
+                if refresh_failed or not raw: CANDLE_CACHE[raw_key]['ts']=0
         if interval==api_interval: return raw
         derived=aggregate_candles(raw,interval)
         with CANDLE_CACHE_LOCK:
-            CANDLE_CACHE[derived_key]={'candles':derived,'ts':CANDLE_CACHE.get(raw_key, {}).get('ts',time.time())}
+            raw_entry=CANDLE_CACHE.get(raw_key,{})
+            CANDLE_CACHE[derived_key]={'candles':derived,'ts':raw_entry.get('ts',time.time()),'retry_after':raw_entry.get('retry_after',0)}
         return derived
 
 # ================= DOMAIN-FREE GMAIL SMTP OTP DELIVERY =================
@@ -3731,9 +3783,89 @@ PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '21
 PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
 
+# Optional durable cache uses the existing zone_result_store table only.
+# At most one compact complete snapshot per FO timeframe/completed period.
+import base64
+ZONE_INCOMPLETE_RETRY = 1800
+ZONE_DURABLE_MAX_BYTES = 256 * 1024
+ZONE_DURABLE_READ_COOLDOWN = 600
+ZONE_DURABLE_READ_AT = {}
+ZONE_DURABLE_LOCK = threading.Lock()
+
+def _durable_zone_enabled(univ_key, tf):
+    return bool(database_url and univ_key == 'FO' and tf in _ZONE_LONG_TFS and os.getenv('SFP_DURABLE_ZONE_SNAPSHOTS','1') == '1')
+
+def _zone_unpack_snapshot(value):
+    if isinstance(value,list): return value,0  # backward-compatible local cache
+    if isinstance(value,dict) and isinstance(value.get('data'),list):
+        return value['data'],max(0,int(value.get('missing',0)))
+    return None,0
+
+def _zone_result_fresh(tf, stamp, missing=0, now=None):
+    now=time.time() if now is None else now
+    return _zone_snapshot_fresh(tf,stamp,now) and (not missing or now-stamp < ZONE_INCOMPLETE_RETRY)
+
 def _stored_zone_snapshot(univ_key, tf):
-    data, updated = _market_cache_read('zones', _zone_store_key(univ_key, tf))
-    return (data, updated) if isinstance(data, list) else (None, None)
+    key = _zone_store_key(univ_key, tf)
+    value, updated = _market_cache_read('zones', key)
+    data,missing = _zone_unpack_snapshot(value)
+    if data is not None: return data,updated,missing
+    if not _durable_zone_enabled(univ_key, tf): return None,None,0
+    with ZONE_DURABLE_LOCK:
+        now = time.monotonic()
+        if key in ZONE_DURABLE_READ_AT and now-ZONE_DURABLE_READ_AT[key] < ZONE_DURABLE_READ_COOLDOWN:
+            return None,None,0
+        ZONE_DURABLE_READ_AT[key] = now
+    try:
+        with app.app_context():
+            with db.engine.connect() as conn:
+                row = conn.execute(text('SELECT zones_json, updated_at FROM zone_result_store WHERE cache_key=:key AND length(zones_json)<=:lim'), {'key':'snap:'+key,'lim':ZONE_DURABLE_MAX_BYTES}).first()
+        if not row or not row[0].startswith('gz1:'): return None,None,0
+        encoded=row[0].split(':',2)[-1]
+        with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(encoded,validate=True))) as compressed:
+            payload=compressed.read(16*1024*1024+1)
+        if len(payload)>16*1024*1024: return None,None,0
+        value=json.loads(payload)
+        data,missing=_zone_unpack_snapshot(value)
+        if data is None: return None,None,0
+        updated=row[1] if isinstance(row[1],datetime) else datetime.fromisoformat(row[1])
+        _market_cache_write('zones',key,{'data':data,'missing':missing},updated_at=updated)
+        app.logger.warning('Restored compact zone snapshot %s/%s: %s zones, %s bytes, missing=%s',univ_key,tf,len(data),len(row[0]),missing)
+        return data,updated,missing
+    except Exception as exc:
+        app.logger.warning('Durable zone snapshot read %s/%s: %s',univ_key,tf,type(exc).__name__)
+        return None,None,0
+
+def _persist_zone_snapshot(univ_key, tf, key, data, stamp, missing=0):
+    if not _durable_zone_enabled(univ_key,tf): return
+    try:
+        raw=json.dumps({'data':data,'missing':missing},separators=(',',':')).encode('utf-8')
+        if len(raw)>16*1024*1024: return
+        packed='gz1:'+str(missing)+':'+base64.b64encode(gzip.compress(raw,compresslevel=3)).decode('ascii')
+        if len(packed)>ZONE_DURABLE_MAX_BYTES:
+            app.logger.warning('Zone snapshot %s/%s over compact limit; local only',univ_key,tf)
+            return
+        updated=datetime.fromtimestamp(stamp,timezone.utc).replace(tzinfo=None)
+        with app.app_context():
+            with db.engine.begin() as conn:
+                remote_key='snap:'+key
+                previous=conn.execute(text('SELECT updated_at, substr(zones_json,1,24) FROM zone_result_store WHERE cache_key=:key'),{'key':remote_key}).first()
+                if previous is not None:
+                    old_stamp,head=previous
+                    if not isinstance(old_stamp,datetime): old_stamp=datetime.fromisoformat(old_stamp)
+                    old_epoch=_zone_epoch(old_stamp)
+                    old_parts=head.split(':',2)
+                    old_missing=int(old_parts[1]) if len(old_parts)==3 and old_parts[1].isdigit() else 0
+                    if old_epoch>=stamp: return
+                    # At most one write per completed period, except an improved
+                    # partial snapshot. A complete snapshot is not overwritten by
+                    # poorer data within that period.
+                    if _zone_snapshot_fresh(tf,old_epoch,stamp) and missing>=old_missing: return
+                conn.execute(text('INSERT INTO zone_result_store(cache_key,zones_json,updated_at) VALUES(:key,:payload,:updated) ON CONFLICT(cache_key) DO UPDATE SET zones_json=excluded.zones_json,updated_at=excluded.updated_at WHERE zone_result_store.updated_at < excluded.updated_at'),{'key':remote_key,'payload':packed,'updated':updated})
+        app.logger.warning('Persisted compact zone snapshot %s/%s: %s bytes; missing=%s',univ_key,tf,len(packed),missing)
+    except Exception as exc:
+        app.logger.warning('Durable zone snapshot write %s/%s: %s',univ_key,tf,type(exc).__name__)
+
 
 def zone_universe(items):
     result = list(items)
@@ -3750,8 +3882,9 @@ def _begin_zone_job(univ_key, tf, target_universe, force=False):
         job = ZONE_JOBS.get(key)
         if job and not job.get('done'):
             return False
-        if not force and job and time.time() - job.get('finished', job['started']) < (60 if job.get('error') else ZONE_JOB_TTL):
-            return False
+        if not force and job:
+            if job.get('error') and time.time()-job.get('finished',job['started'])<60: return False
+            if not job.get('error') and _zone_result_fresh(tf,job['started'],job.get('missing',0)): return False
         quotes = QUOTE_CACHE.get(univ_key, {})
         live_quotes = {x['symbol']: x['ltp'] for x in quotes.get('data', [])} if time.time()-quotes.get('last_updated',0)<90 else {}
         ZONE_JOBS[key] = {'started': time.time(), 'completed': 0, 'total': len(target_universe), 'done': False, 'data': [], 'error': None}
@@ -3769,7 +3902,15 @@ def _precompute_loop():
                 print('Precompute universe:', str(exc)[:120]); continue
             for tf in PRECOMPUTE_TIMEFRAMES:
                 if PRECOMPUTE_STOP.is_set(): return
-                _begin_zone_job(univ_key, tf, items, force=True)
+                with ZONE_CACHE_LOCK:
+                    entry=ZONE_CACHE.get(univ_key,{})
+                    stamp=entry.get('last_updated',{}).get(tf,0)
+                    missing=entry.get('missing',{}).get(tf,0)
+                if not stamp:
+                    _,updated,missing=_stored_zone_snapshot(univ_key,tf)
+                    stamp=_zone_epoch(updated)
+                if _zone_result_fresh(tf,stamp,missing): continue
+                _begin_zone_job(univ_key, tf, items)
                 key = (univ_key, tf)
                 while not PRECOMPUTE_STOP.wait(1.0):
                     with ZONE_JOBS_LOCK:
@@ -3789,10 +3930,19 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
     results = []
     missing_history = 0
     univ_key = key[0]
+    snapshot_key=_zone_store_key(univ_key,tf)
     def worker(item):
         try:
             candles = fetch_historical_candles(item["isin"], tf)
-            if not candles or len(candles) < 2: return None
+            if tf in _ZONE_LONG_TFS:
+                raw_interval='month' if tf in ('quarter','halfyear','year') else tf
+                raw_key=f'{item["isin"]}_{raw_interval}_4y_v1'
+                with CANDLE_CACHE_LOCK:
+                    raw_entry=CANDLE_CACHE.get(raw_key,{})
+                    history_valid=bool(raw_entry.get('ts'))
+                if not history_valid: return None
+            if candles is None or (not candles and tf not in ('quarter','halfyear','year')): return None
+            if len(candles)<2: return []
             ltp = live_quotes.get(item["symbol"], max(candles, key=lambda c: str(c[0]))[4] if candles else 0)
             zones = scan_four_institutional_zones(candles, ltp, item["symbol"], tf, apply_cmp_filter=False)
             ema_context = zone_ema20(candles, tf)
@@ -3832,6 +3982,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
                     elif found:
                         results.extend(found)
                 except Exception as exc:
+                    missing_history+=1
                     print('Zone worker error:', str(exc)[:180])
                 with ZONE_JOBS_LOCK:
                     job = ZONE_JOBS.get(key)
@@ -3842,7 +3993,10 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
                         if found:
                             job['data'].extend(found)
         # Do not replace a known-good snapshot with a severely incomplete scan.
-        if target_universe and missing_history > len(target_universe) * 0.05:
+        with ZONE_CACHE_LOCK:
+            existing=ZONE_CACHE.get(univ_key,{})
+            worse_same_period=(tf in existing and _zone_snapshot_fresh(tf,existing.get('last_updated',{}).get(tf,0),started) and missing_history>existing.get('missing',{}).get(tf,0))
+        if worse_same_period or (target_universe and missing_history > len(target_universe) * 0.05):
             with ZONE_JOBS_LOCK:
                 if key in ZONE_JOBS:
                     ZONE_JOBS[key].update(done=True, finished=time.time(), error=f"Historical data missing for {missing_history}/{len(target_universe)} stocks; previous snapshot preserved")
@@ -3865,15 +4019,21 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
 
 
         results.sort(key=lambda x: (cmp_distance(x), x.get('symbol', '')))
-        _market_cache_write('zones', _zone_store_key(univ_key, tf), results)
+        if snapshot_key != _zone_store_key(univ_key,tf):
+            with ZONE_JOBS_LOCK:
+                if key in ZONE_JOBS: ZONE_JOBS[key].update(done=True,finished=time.time(),error='Stock universe changed during scan; reopen to refresh')
+            return
+        _market_cache_write('zones',snapshot_key,{'data':results,'missing':missing_history},updated_at=datetime.fromtimestamp(started,timezone.utc).replace(tzinfo=None))
         with ZONE_CACHE_LOCK:
             entry = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
             entry[tf] = results
-            entry['last_updated'][tf] = time.time()
+            entry['last_updated'][tf] = started
+            entry.setdefault('missing',{})[tf]=missing_history
         with ZONE_JOBS_LOCK:
             if key in ZONE_JOBS:
-                ZONE_JOBS[key].update(data=results, done=True, finished=time.time(), completed=len(target_universe))
+                ZONE_JOBS[key].update(data=results, done=True, finished=time.time(), completed=len(target_universe),missing=missing_history)
         print(f'Zone scan completed {univ_key}/{tf}: {len(results)} zones in {time.time()-started:.1f}s')
+        _persist_zone_snapshot(univ_key,tf,snapshot_key,results,started,missing_history)
     except Exception as exc:
         print('Zone background scan failed:', repr(exc))
         with ZONE_JOBS_LOCK:
@@ -3882,8 +4042,6 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
 
 # Gunicorn imports this module rather than executing __main__. Enable only with
 # SFP_PRECOMPUTE=1 and ONE Gunicorn worker; otherwise each worker starts its own scans.
-if os.getenv('SFP_PRECOMPUTE', '0') == '1' and __name__ != '__main__':
-    start_zone_precompute()
 
 
 # Sector context is cached independently of stock scans.
@@ -3946,18 +4104,21 @@ def zone_screener():
         cache = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
         cached = cache.get(tf)
         age = time.time() - cache['last_updated'].get(tf, 0)
+        missing=cache.get('missing',{}).get(tf,0)
     if cached is None:
-        persisted, updated_at = _stored_zone_snapshot(univ_key, tf)
+        persisted, updated_at, stored_missing = _stored_zone_snapshot(univ_key, tf)
         if persisted is not None:
             with ZONE_CACHE_LOCK:
                 cache = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
                 if cache.get(tf) is None:
                     cache[tf] = persisted
-                    cache['last_updated'][tf] = updated_at.replace(tzinfo=timezone.utc).timestamp() if updated_at else 0
+                    cache['last_updated'][tf] = _zone_epoch(updated_at)
+                    cache.setdefault('missing',{})[tf]=stored_missing
                 cached = cache[tf]
                 age = time.time() - cache['last_updated'].get(tf, 0)
+                missing=cache.get('missing',{}).get(tf,0)
     if cached is not None:
-        stale = age >= ZONE_JOB_TTL
+        stale = not _zone_result_fresh(tf,time.time()-age,missing)
         if (stale or force_refresh) and request.args.get('snapshot') != '1':
             _begin_zone_job(univ_key, tf, target_universe, force=force_refresh)
         with ZONE_JOBS_LOCK:
@@ -3967,7 +4128,7 @@ def zone_screener():
             error = job.get('error') if job and job.get('done') and stale else None
         return jsonify(status='success', data=[z for z in cached if int(z.get('testCount',0) or 0)<=1],
                        done=not refreshing, completed=completed, total=len(target_universe), source='memory',
-                       stale=stale or refreshing, refreshing=refreshing, message=error,
+                       stale=stale or refreshing, refreshing=refreshing, message=error, missing=missing,
                        updatedAt=datetime.fromtimestamp(time.time()-age, timezone.utc).isoformat() if age < 1e9 else None)
     if request.args.get('snapshot') == '1':
         return jsonify(status='success', data=[], done=False, source='snapshot', completed=0, total=len(target_universe))
@@ -3975,7 +4136,7 @@ def zone_screener():
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
         if job:
-            return jsonify(status='success', data=[z for z in job['data'] if int(z.get('testCount', 0) or 0) <= 1], done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), source='scan')
+            return jsonify(status='success', data=[z for z in job['data'] if int(z.get('testCount', 0) or 0) <= 1], done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), missing=job.get('missing',0), source='scan')
     return jsonify(status='error', data=[], done=True, message='Scan could not start'), 503
 
 @app.route('/api/zone-debug', methods=['GET'])
@@ -4281,15 +4442,16 @@ def zone_cache_status():
             entry = ZONE_CACHE.get(universe, {})
             rows = entry.get(tf)
             stamp = entry.get('last_updated', {}).get(tf, 0)
+            missing=entry.get('missing',{}).get(tf,0)
         if rows is not None:
             updated = datetime.fromtimestamp(stamp, timezone.utc) if stamp else None
         else:
-            rows, updated = _stored_zone_snapshot(universe, tf)
+            rows, updated, missing = _stored_zone_snapshot(universe, tf)
         with ZONE_JOBS_LOCK:
             job = ZONE_JOBS.get((universe, tf))
             progress = {'completed':job['completed'], 'total':job['total'], 'running':not job['done']} if job else None
         output[tf] = {'ready':rows is not None, 'zones':len(rows) if rows is not None else 0,
-                      'updatedAt':updated.isoformat() if updated else None, 'scan':progress}
+                      'updatedAt':updated.isoformat() if updated else None, 'scan':progress, 'missing':missing}
     return jsonify(status='success', universe=universe, timeframes=output)
 
 
@@ -4984,6 +5146,8 @@ def tg_api(method, payload):
         j=r.json()
         if r.ok and j.get('ok'): return j.get('result')
         app.logger.warning('Telegram %s failed: HTTP %s, API code %s', method, r.status_code, j.get('error_code'))
+        if method=='getUpdates' and r.status_code==409:
+            app.logger.warning('Telegram polling conflict: check webhook or another instance using the same bot token')
         return None
     except Exception as exc:
         app.logger.warning('Telegram %s failed: %s', method, type(exc).__name__)
@@ -5096,12 +5260,13 @@ def zone_whatsapp():
         return jsonify(message='Alert cancelled')
     phone=alert_destination(d,u)
     if not phone or d.get('consent') is not True: return jsonify(message='Connect Telegram or enter WhatsApp number and consent'),400
+    if not destination_ready(phone): return jsonify(message='Selected alert channel is not ready. Connect Telegram and enable its worker, or configure WhatsApp.'),400
     trigger=d.get('trigger')
     if trigger not in ('touch','near','above','below'): return jsonify(message='Invalid trigger'),400
     if trigger in ('above','below'):
         try:
             sym=str(d['symbol']).strip().upper(); target=float(d['price'])
-            if sym not in load_all_upstox_instruments() or not math.isfinite(target) or target<=0: raise ValueError()
+            if (sym not in load_all_upstox_instruments() and sym not in {x['symbol'] for x in MARKET_INDICES}) or not math.isfinite(target) or target<=0: raise ValueError()
         except (KeyError,TypeError,ValueError): return jsonify(message='Invalid stock or target price'),400
         if ZoneWhatsAppAlert.query.filter_by(user_id=u.id,status='armed').count()>=50: return jsonify(message='Maximum 50 active alerts'),400
         if not ZoneWhatsAppAlert.query.filter_by(user_id=u.id,phone=phone,symbol=sym,tf='price',bias='PRICE',low=target,high=target,trigger=trigger,status='armed').first():
@@ -5118,7 +5283,7 @@ def zone_whatsapp():
         existing=ZoneWhatsAppAlert.query.filter_by(user_id=u.id,phone=phone,symbol=sym,tf=tf,bias=bias,low=lo,high=hi,trigger=trigger,status='armed').first()
         if not existing: db.session.add(ZoneWhatsAppAlert(user_id=u.id,phone=phone,symbol=sym,tf=tf,bias=bias,low=lo,high=hi,trigger=trigger))
     db.session.commit()
-    return jsonify(message='Zone alerts saved' if alert_ready() else 'Saved; WhatsApp API or worker not configured')
+    return jsonify(message='Zone alerts saved. Monitoring during market hours.')
 
 def zone_whatsapp_loop():
     while True:
@@ -5132,10 +5297,13 @@ def zone_whatsapp_loop():
                         instruments=load_all_upstox_instruments()
                         symbols={a.symbol for a in alerts}; prices={}
                         keys={sym:instruments[sym]['inst_key'] for sym in symbols if sym in instruments}
+                        keys.update({x['symbol']:x['isin'] for x in MARKET_INDICES if x['symbol'] in symbols})
                         for i in range(0,len(keys),100):
                             batch=list(keys.items())[i:i+100]
                             r=HTTP_SESSION.get('https://api.upstox.com/v2/market-quote/quotes',headers={'Authorization':f'Bearer {UPSTOX_ACCESS_TOKEN}'},params={'instrument_key':','.join(k for _,k in batch)},timeout=8)
-                            if not r.ok: continue
+                            if not r.ok:
+                                app.logger.warning('Manual alert quotes unavailable: HTTP %s',r.status_code)
+                                continue
                             data=r.json().get('data',{})
                             for sym,k in batch:
                                 q=data.get(k) or data.get(k.replace('|',':')) or data.get('NSE_EQ:'+sym) or {}
@@ -5181,6 +5349,7 @@ def auto_zone_settings():
             phone=alert_destination(d,u)
             tfs=d.get('tfs'); biases=d.get('biases'); distance=d.get('distance'); edge=d.get('edge')
             if not phone: return jsonify(message='Connect Telegram and press Start first' if d.get('channel')=='telegram' else 'Enter a valid WhatsApp number'),400
+            if not destination_ready(phone): return jsonify(message='Selected alert channel is not ready; check bot connection and worker settings'),400
             if d.get('consent') is not True: return jsonify(message='Tick the consent checkbox before activating alerts'),400
             if not isinstance(tfs,list) or not tfs or any(x not in PRECOMPUTE_TIMEFRAMES for x in tfs) or not isinstance(biases,list) or not biases or any(x not in ('DEMAND','SUPPLY') for x in biases) or distance not in (0.25,0.5,1,2) or edge not in ('proximal','distal'): return jsonify(message='Check phone, consent and filters'),400
             settings=dict(enabled=True,phone=phone,tfs=tfs,biases=biases,distance=distance,edge=edge,tested=d.get('tested') is True)
@@ -5206,13 +5375,23 @@ def auto_zone_tick(now):
     if not prefs: return
     univ,items=get_active_universe_list('FO')
     snapshots={}
-    for tf in {tf for _,s in prefs for tf in s['tfs']}:
-        rows,updated=_stored_zone_snapshot(univ,tf)
-        if updated is None or updated.date()!=datetime.utcnow().date():
-            _begin_zone_job(univ,tf,items)
+    wanted={tf for _,s in prefs for tf in s['tfs']}
+    missing=[]
+    for tf in PRECOMPUTE_TIMEFRAMES:
+        if tf not in wanted: continue
+        rows,updated,missing_count=_stored_zone_snapshot(univ,tf)
+        if updated is None or not (_zone_result_fresh(tf,_zone_epoch(updated),missing_count) if tf in _ZONE_LONG_TFS else updated.date()==datetime.utcnow().date()):
+            missing.append(tf)
             continue
         snapshots[tf]=rows or []
-    if not snapshots: return
+    with ZONE_JOBS_LOCK:
+        scanning=any(not job.get('done') for job in ZONE_JOBS.values())
+    if not scanning:
+        for tf in missing:
+            if _begin_zone_job(univ,tf,items): break
+    if not snapshots:
+        app.logger.info('Auto zone alerts: waiting for current zone snapshots')
+        return
     quotes=QUOTE_CACHE.get('FO', {})
     if time.time()-quotes.get('last_updated',0)<30 and quotes.get('data'):
         prices={q['symbol']:q['ltp'] for q in quotes['data']}
@@ -5221,7 +5400,9 @@ def auto_zone_tick(now):
         for i in range(0,len(items),100):
             batch=items[i:i+100]
             r=HTTP_SESSION.get('https://api.upstox.com/v2/market-quote/quotes', headers={'Authorization':f'Bearer {UPSTOX_ACCESS_TOKEN}'},params={'instrument_key':','.join(x['isin'] for x in batch)},timeout=8)
-            if not r.ok: continue
+            if not r.ok:
+                app.logger.warning('Auto alert quotes unavailable: HTTP %s',r.status_code)
+                continue
             data=r.json().get('data',{})
             for x in batch:
                 q=data.get(x['isin']) or data.get(x['isin'].replace('|',':')) or data.get('NSE_EQ:'+x['symbol']) or {}
@@ -5236,11 +5417,12 @@ def auto_zone_tick(now):
                 if bias not in s['biases'] or tests not in ((0,1) if s['tested'] else (0,)): continue
                 prox=float(z['proximal']); dist=float(z['distal'])
                 gap=auto_zone_distance(price,prox,dist,bias,s['edge'])
-                if gap is None: continue
+                if gap is None or gap>s['distance']: continue
                 rank=auto_zone_distance(price,prox,dist,bias,'proximal')
-                key=(sym,bias)
+                key=(sym,bias,tf,prox,dist,z.get('zoneCandleDate'))
                 item=(rank,gap,tf,z,price,prox,dist)
-                if key not in nearest or (rank,gap)<nearest[key][:2]: nearest[key]=item
+                if key not in nearest or (gap,rank)<(nearest[key][1],nearest[key][0]): nearest[key]=item
+        app.logger.info('Auto zone alerts: %s timeframe snapshots, %s quotes, %s qualifying zones', len(snapshots), len(prices), len(nearest))
         for _,gap,tf,z,price,prox,dist in sorted(nearest.values(),key=lambda x:x[1]):
             if gap>s['distance']: continue
             event=hashlib.sha256(f"auto:{uid}:{tf}:{z['symbol']}:{z['bias']}:{prox}:{dist}:{z.get('zoneCandleDate')}".encode()).hexdigest()
@@ -5804,6 +5986,9 @@ def index_oi_background():
 if os.getenv('INDEX_OI_BACKGROUND','1')=='1':
     threading.Thread(target=index_oi_background,daemon=True,name='index-oi-recorder').start()
 
+
+if os.getenv('SFP_PRECOMPUTE', '0') == '1' and __name__ != '__main__':
+    start_zone_precompute()
 
 if __name__ == "__main__":
     start_smart_orb_background_thread()

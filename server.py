@@ -1936,29 +1936,59 @@ HISTORY_FETCH_LOCKS_GUARD = threading.Lock()
 HISTORY_CACHE_SECONDS = int(os.getenv("SFP_HISTORY_CACHE_SECONDS", str(4 * 3600)))
 HISTORY_YEARS = 4
 
-def _read_stored_candles(key):
+# Rebuildable market data only: never send candle or OI payloads to account PostgreSQL.
+# Set SFP_MARKET_CACHE_DIR to a persistent disk path if available.
+import sqlite3
+from contextlib import closing
+MARKET_CACHE_DIR = Path(os.getenv('SFP_MARKET_CACHE_DIR', os.path.join(basedir, '.market_cache')))
+MARKET_CACHE_LOCK = threading.RLock()
+MARKET_CACHE_MAX_BYTES = 96 * 1024 * 1024
+MARKET_CACHE_LAST_CLEAN = 0
+
+def _market_cache_open():
+    MARKET_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(MARKET_CACHE_DIR / 'market.sqlite3'), timeout=10)
+    conn.execute('CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, payload BLOB NOT NULL, updated REAL NOT NULL)')
+    return conn
+
+def _market_cache_read(key, prefix=False):
     try:
-        with app.app_context():
-            row = db.session.get(HistoricalCandleStore, key)
+        with MARKET_CACHE_LOCK, closing(_market_cache_open()) as conn:
+            if prefix:
+                row = conn.execute('SELECT payload, updated FROM cache WHERE substr(k,1,?)=? ORDER BY k DESC LIMIT 1', (len(key),key)).fetchone()
+            else:
+                row = conn.execute('SELECT payload, updated FROM cache WHERE k=?', (key,)).fetchone()
             if row:
-                return json.loads(row.candles_json), row.updated_at
-    except Exception as exc:
-        print('Historical DB read:', type(exc).__name__, str(exc)[:120])
+                return json.loads(gzip.decompress(row[0])), datetime.utcfromtimestamp(row[1])
+    except (OSError, sqlite3.Error, ValueError, EOFError) as exc:
+        app.logger.warning('Local market cache read: %s', type(exc).__name__)
     return None, None
 
-def _save_stored_candles(key, candles):
+def _market_cache_write(key, data):
+    global MARKET_CACHE_LAST_CLEAN
     try:
-        with app.app_context():
-            row = db.session.get(HistoricalCandleStore, key)
-            if row is None:
-                row = HistoricalCandleStore(cache_key=key, candles_json='[]')
-                db.session.add(row)
-            row.candles_json = json.dumps(candles, separators=(',', ':'))
-            row.updated_at = datetime.utcnow()
-            db.session.commit()
-    except Exception as exc:
-        db.session.rollback()
-        print('Historical DB write:', type(exc).__name__, str(exc)[:120])
+        blob = gzip.compress(json.dumps(data,separators=(',', ':')).encode(), compresslevel=3)
+        if len(blob) > MARKET_CACHE_MAX_BYTES: return
+        now = time.time()
+        with MARKET_CACHE_LOCK, closing(_market_cache_open()) as conn, conn:
+            conn.execute('INSERT OR REPLACE INTO cache VALUES (?,?,?)',(key,blob,now))
+            if now - MARKET_CACHE_LAST_CLEAN >= 60:
+                conn.execute('DELETE FROM cache WHERE updated < ?', (now-14*86400,))
+                total = conn.execute('SELECT coalesce(sum(length(payload)),0) FROM cache').fetchone()[0]
+                if total > MARKET_CACHE_MAX_BYTES:
+                    for k,n in conn.execute('SELECT k,length(payload) FROM cache ORDER BY updated').fetchall():
+                        conn.execute('DELETE FROM cache WHERE k=?',(k,))
+                        total -= n
+                        if total <= MARKET_CACHE_MAX_BYTES: break
+                MARKET_CACHE_LAST_CLEAN = now
+    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+        app.logger.warning('Local market cache write: %s', type(exc).__name__)
+
+def _read_stored_candles(key):
+    return _market_cache_read('history:'+key)
+
+def _save_stored_candles(key, candles):
+    _market_cache_write('history:'+key, candles)
 
 HISTORY_API_SLOTS = threading.BoundedSemaphore(int(os.getenv('SFP_HISTORY_API_CONCURRENCY', '6')))
 
@@ -2083,7 +2113,7 @@ def fetch_historical_candles(instrument_key, interval):
                 if errors==0:
                     by_stamp={str(c[0]):c for c in (stored or []) if isinstance(c, (list, tuple)) and len(c)>=6}
                     by_stamp.update({str(c[0]):c for c in downloaded if isinstance(c, (list, tuple)) and len(c)>=6})
-                    raw=[by_stamp[k] for k in sorted(by_stamp)]
+                    raw=[by_stamp[k] for k in sorted(by_stamp) if k[:10]>=oldest.isoformat()]
                     if raw: _save_stored_candles(raw_key,raw)
                 else:
                     raw=stored if stored is not None else []
@@ -3674,16 +3704,7 @@ PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
 
 def _stored_zone_snapshot(univ_key, tf):
-    try:
-        with app.app_context():
-            row = db.session.get(ZoneResultStore, _zone_store_key(univ_key, tf))
-            if row is not None:
-                data = json.loads(row.zones_json)
-                if isinstance(data, list):
-                    return data, row.updated_at
-    except Exception as exc:
-        print('Zone snapshot read:', type(exc).__name__, str(exc)[:120])
-    return None, None
+    return _market_cache_read('zone:'+_zone_store_key(univ_key, tf))
 
 def zone_universe(items):
     result = list(items)
@@ -3811,19 +3832,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
 
 
         results.sort(key=lambda x: (cmp_distance(x), x.get('symbol', '')))
-        try:
-            with app.app_context():
-                store_key = _zone_store_key(univ_key, tf)
-                record = db.session.get(ZoneResultStore, store_key)
-                if record is None:
-                    record = ZoneResultStore(cache_key=store_key, zones_json='[]')
-                    db.session.add(record)
-                record.zones_json = json.dumps(results, separators=(',', ':'))
-                record.updated_at = datetime.utcnow()
-                db.session.commit()
-        except Exception as exc:
-            # app_context already closed; its scoped session is removed automatically.
-            print('Zone result persistence:', type(exc).__name__, str(exc)[:120])
+        _market_cache_write('zone:'+_zone_store_key(univ_key, tf), results)
         with ZONE_CACHE_LOCK:
             entry = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
             entry[tf] = results
@@ -3919,7 +3928,7 @@ def zone_screener():
         if not persisted and stale and job:
             with ZONE_JOBS_LOCK:
                 return jsonify(status='success', data=[z for z in job['data'] if int(z.get('testCount', 0) or 0) <= 1], done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), source='scan')
-        return jsonify(status='success', data=persisted, done=True, completed=len(target_universe), total=len(target_universe), source='database', stale=stale, refreshing=refreshing, updatedAt=updated_at.isoformat() if updated_at else None)
+        return jsonify(status='success', data=persisted, done=True, completed=len(target_universe), total=len(target_universe), source='local-cache', stale=stale, refreshing=refreshing, updatedAt=updated_at.isoformat() if updated_at else None)
     _begin_zone_job(univ_key, tf, target_universe, force=force_refresh)
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
@@ -5425,8 +5434,6 @@ MS_ROTATE = 0
 def _ms_stock(item, quote, market, sector, now):
     def reject(reason): return None, reason
     bucket = pd.Timestamp(now).floor('5min')
-    preliminary = (now.hour, now.minute) < (10, 0)
-    minimum = 3 if preliminary else 9
     key = item['isin']
     with MS_FRAME_LOCK: cached = MS_FRAMES.get(key)
     if cached and cached[0] == bucket:
@@ -5435,7 +5442,7 @@ def _ms_stock(item, quote, market, sector, now):
         try: f = _pb_frame(_pb_candles(key, 5, diagnostic=True), 5)
         except Exception: return reject('Candle API unavailable / rate limited')
         if not f.empty: f=f[(f.ts.dt.date==now.date()) & (f.ts+pd.Timedelta(minutes=5)<=pd.Timestamp(now))].reset_index(drop=True)
-        if len(f)<minimum: return reject('Insufficient completed 5m candles')
+        if len(f)<9: return reject('Insufficient completed 5m candles')
         if f.ts.iloc[0].strftime('%H:%M')!='09:15': return reject('Session opening candles missing')
         if not all(f.ts.diff().dropna()==pd.Timedelta(minutes=5)): return reject('Incomplete candle sequence')
         if f.ts.iloc[-1]+pd.Timedelta(minutes=5)!=bucket: return reject('Latest 5m candle delayed')
@@ -5448,10 +5455,10 @@ def _ms_stock(item, quote, market, sector, now):
     g=f.set_index('ts').resample('15min',origin='start_day').agg({'open':'first','high':'max','low':'min','close':'last','volume':'sum'})
     counts=f.set_index('ts').close.resample('15min',origin='start_day').count()
     g=g[(counts==3)&(g.index+pd.Timedelta(minutes=15)<=pd.Timestamp(now))].dropna()
-    if len(g)<(1 if preliminary else 3): return reject('Insufficient completed 15m candles')
+    if len(g)<3: return reject('Insufficient completed 15m candles')
     p=float(quote['ltp']); day=float(quote['pricePct']); vwap=float(vw.iloc[-1])
     ema=g.close.ewm(span=3,adjust=False).mean()
-    d=(1 if c.iloc[-1]>f.open.iloc[0] and c.iloc[-1]>vw.iloc[-1] else -1 if c.iloc[-1]<f.open.iloc[0] and c.iloc[-1]<vw.iloc[-1] else 0) if preliminary else 1 if g.close.iloc[-1]>ema.iloc[-1] and g.close.iloc[-1]>g.close.iloc[-3] else -1 if g.close.iloc[-1]<ema.iloc[-1] and g.close.iloc[-1]<g.close.iloc[-3] else 0
+    d=1 if g.close.iloc[-1]>ema.iloc[-1] and g.close.iloc[-1]>g.close.iloc[-3] else -1 if g.close.iloc[-1]<ema.iloc[-1] and g.close.iloc[-1]<g.close.iloc[-3] else 0
     if not d: return reject('15m directional trend not confirmed')
     stable=0
     for i in range(len(f)-1,-1,-1):
@@ -5477,8 +5484,8 @@ def _ms_stock(item, quote, market, sector, now):
     if d*market<=0: notes.append('Against / flat market')
     if sector is None: notes.append('Sector unavailable')
     elif d*sector<=0: notes.append('Against / flat sector')
-    if d*(float(c.iloc[-1])-float(c.iloc[max(0,len(c)-4)]))<=0: notes.append('Recent pullback / weakening')
-    return {'symbol':item['symbol'],'sector':item.get('sector','General'),'direction':'Bullish' if d==1 else 'Bearish','score':int(round(min(100,score))),'minutes':stable,'ltp':p,'vwap':round(vwap,2),'structure':round(structure,2),'volumeRatio':round(ratio,2) if ratio is not None else None,'oi':oi,'relativeSector':round(sector_rel,2) if sector_rel is not None else None,'relativeMarket':round(market_rel,2),'barTime':last_end.strftime('%H:%M'),'history':[],'preliminary':preliminary,'context':'; '.join(notes)}, 'Qualified'
+    if d*(float(c.iloc[-1])-float(c.iloc[-4]))<=0: notes.append('Recent pullback / weakening')
+    return {'symbol':item['symbol'],'sector':item.get('sector','General'),'direction':'Bullish' if d==1 else 'Bearish','score':int(round(min(100,score))),'minutes':stable,'ltp':p,'vwap':round(vwap,2),'structure':round(structure,2),'volumeRatio':round(ratio,2) if ratio is not None else None,'oi':oi,'relativeSector':round(sector_rel,2) if sector_rel is not None else None,'relativeMarket':round(market_rel,2),'barTime':last_end.strftime('%H:%M'),'history':[],'context':'; '.join(notes)}, 'Qualified'
 
 def _ms_select(candidates, previous):
     selected=[]
@@ -5497,21 +5504,13 @@ def _ms_select(candidates, previous):
 def _ms_worker(now, previous):
     global MS_ROTATE
     try:
-        with app.app_context():
-            quotes=fetch_live_upstox_quotes('FO')
-        if not isinstance(quotes,list) or not quotes:
-            raise RuntimeError('Quote feed unavailable: '+str(quotes.get('error','No quotes') if isinstance(quotes,dict) else 'No quotes'))
+        quotes=fetch_live_upstox_quotes('FO')
+        if not isinstance(quotes,list) or not quotes: raise RuntimeError('Quote feed unavailable')
         _, universe=get_active_universe_list('FO')
         mapping={x['symbol']:x for x in universe}
-        qmap={}
-        for q in quotes:
-            try:
-                if q['symbol'] in mapping and math.isfinite(float(q['pricePct'])) and math.isfinite(float(q['ltp'])) and float(q['ltp'])>0:
-                    qmap[q['symbol']]=dict(q,ltp=float(q['ltp']),pricePct=float(q['pricePct']))
-            except (KeyError, TypeError, ValueError):
-                continue
+        qmap={q['symbol']:q for q in quotes if q['symbol'] in mapping and math.isfinite(float(q['pricePct'])) and float(q['ltp'])>0}
         quotes=list(qmap.values())
-        if not quotes or len(quotes)<max(1,len(mapping)*0.8): raise RuntimeError(f'Incomplete quote feed ({len(quotes)}/{len(mapping)})')
+        if not quotes or len(quotes)<max(1,len(mapping)*0.8): raise RuntimeError('Incomplete quote feed')
         market=sum(float(q['pricePct']) for q in quotes)/len(quotes)
         buckets={}
         for q in quotes: buckets.setdefault(q['sector'],[]).append(float(q['pricePct']))
@@ -5528,18 +5527,15 @@ def _ms_worker(now, previous):
         start=MS_ROTATE%len(rotating)
         chosen.update((rotating+rotating)[start:start+8]); MS_ROTATE=(start+8)%len(rotating)
         candidates=[]; checked=0; errors=0
-        with MS_LOCK: MS_STATE.update(progress=0, scanTotal=len(chosen), universeCount=len(mapping), quoteCount=len(quotes))
         diagnostics={}
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             jobs={pool.submit(_ms_stock,mapping[s],qmap[s],market,sectors.get(qmap[s]['sector']),now):s for s in chosen if s in mapping}
             for job in concurrent.futures.as_completed(jobs):
                 checked+=1; symbol=jobs[job]
-                with MS_LOCK: MS_STATE['progress']=checked
                 try:
                     row,reason=job.result(); diagnostics[symbol]=reason
                     if row: candidates.append(row)
-                except Exception as exc:
-                    app.logger.warning('Momentum candle processing %s: %s',symbol,type(exc).__name__)
+                except Exception:
                     errors+=1; diagnostics[symbol]='Candle processing error'
         old={r['symbol']:r for r in previous}; warnings=[]
         # A previous structural boundary must not silently move against a shortlisted stock.
@@ -5550,7 +5546,7 @@ def _ms_worker(now, previous):
                 invalidated.add(prior['symbol'])
         for sym in invalidated: diagnostics[sym]='Previous VWAP / structure breached'
         candidates=[r for r in candidates if r['symbol'] not in invalidated]
-        selected=[] if (now.hour,now.minute)<(10,0) else _ms_select(candidates,previous)
+        selected=_ms_select(candidates,previous)
         for r in selected:
             prior=old.get(r['symbol'],{})
             history=list(prior.get('history',[])) if prior.get('direction')==r['direction'] else []
@@ -5569,11 +5565,9 @@ def _ms_worker(now, previous):
             if q and d*(q['ltp']-r['structure'])<=0: reason='Structure level breached'
             elif q and d*(q['ltp']-r['vwap'])<=0: reason='VWAP level breached'
             warnings.append({'symbol':r['symbol'],'reason':reason})
-        with MS_LOCK: MS_STATE.update(rows=selected,qualifiedRows=sorted(candidates,key=lambda r:(r['direction'],-r['score'],r['symbol'])),warnings=warnings,checked=checked,updated=time.time(),diagnostics=diagnostics,universeCount=len(mapping),quoteCount=len(quotes),message=('Preliminary observation — not confirmed' if (now.hour,now.minute)<(10,0) else 'Observational shortlist' if selected else 'No confirmed stocks in this scan — see diagnostics') + (f' · {errors} candidate errors' if errors else ''))
+        with MS_LOCK: MS_STATE.update(rows=selected,qualifiedRows=sorted(candidates,key=lambda r:(r['direction'],-r['score'],r['symbol'])),warnings=warnings,checked=checked,updated=time.time(),diagnostics=diagnostics,universeCount=len(mapping),quoteCount=len(quotes),message=('Observational shortlist' if selected else 'No confirmed stocks in this scan — see diagnostics') + (f' · {errors} candidate errors' if errors else ''))
     except Exception as exc:
-        app.logger.exception('Momentum stability scan failed')
-        detail=str(exc) if isinstance(exc,RuntimeError) and str(exc).startswith(('Quote feed unavailable:', 'Incomplete quote feed')) else type(exc).__name__
-        with MS_LOCK: MS_STATE.update(rows=[],qualifiedRows=[],warnings=[],updated=time.time(),message='Momentum scan failed: '+detail,checked=0,diagnostics={},universeCount=0,quoteCount=0)
+        with MS_LOCK: MS_STATE.update(rows=[],qualifiedRows=[],warnings=[],updated=time.time(),message='Market data unavailable; shortlist withheld',checked=0,diagnostics={},universeCount=0,quoteCount=0)
     finally:
         with MS_LOCK: MS_STATE['busy']=False
 
@@ -5583,26 +5577,15 @@ def momentum_stability():
     with MS_LOCK:
         if MS_STATE['date']!=date and not MS_STATE['busy']:
             MS_STATE.update(date=date,started=0,updated=0,rows=[],qualifiedRows=[],warnings=[],checked=0,diagnostics={},universeCount=0,quoteCount=0,message='Waiting for completed candles')
-        if now.weekday()>=5 or not 570<=clock<930:
-            return jsonify(status='success',rows=[],qualifiedRows=[],warnings=[],checked=0,message='Collecting opening candles; preliminary scan starts 09:30 IST' if now.weekday()<5 and 555<=clock<570 else 'Scanner outside scheduled hours', phase='waiting',busy=False)
-        phase='preliminary' if clock<600 else 'confirmed'
-        if not MS_STATE['busy'] and MS_STATE.get('phase')!=phase:
-            MS_STATE.update(phase=phase,started=0,updated=0,rows=[],qualifiedRows=[],diagnostics={},checked=0,warnings=[])
+        if now.weekday()>=5 or not 600<=clock<930:
+            return jsonify(status='success',rows=[],qualifiedRows=[],warnings=[],checked=0,message='Scanner active 10:00–15:30 IST on trading weekdays',busy=False)
         if not MS_STATE['busy'] and time.time()-MS_STATE['started']>=60:
-            MS_STATE.update(busy=True,started=time.time(),progress=0,scanTotal=0)
+            MS_STATE.update(busy=True,started=time.time())
             threading.Thread(target=_ms_worker,args=(now,list(MS_STATE['rows'])),daemon=True).start()
         payload=dict(MS_STATE)
-        if payload.get('phase')!=phase:
-            payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},checked=0,updated=0,message='Waiting for confirmed scan')
         if not payload['updated'] or time.time()-payload['updated']>120:
             payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},message='Refreshing / awaiting verified candle data')
-        def normalize(value):
-            if isinstance(value, np.generic): return normalize(value.item())
-            if isinstance(value, float) and not math.isfinite(value): return None
-            if isinstance(value, dict): return {k:normalize(v) for k,v in value.items()}
-            if isinstance(value, (list,tuple)): return [normalize(v) for v in value]
-            return value
-        return jsonify(status='success',**normalize(payload))
+        return jsonify(status='success',**payload)
 
 # Support assistant: local help is always available; external model is opt-in.
 _SUPPORT_RATE = {}
@@ -5653,9 +5636,6 @@ def support_chat():
 INDEX_OI_KEYS={'NIFTY':'NSE_INDEX|Nifty 50','BANKNIFTY':'NSE_INDEX|Nifty Bank','SENSEX':'BSE_INDEX|SENSEX'}
 INDEX_OI_LOCK=threading.Lock()
 INDEX_OI_CACHE={}
-INDEX_OI_PRICE_CACHE={}
-INDEX_OI_REFRESH=5
-INDEX_OI_ACTIVE={}
 def index_oi_get(path,params=None):
     r=HTTP_SESSION.get('https://api.upstox.com/v2/'+path,params=params,headers={'Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN,'Accept':'application/json'},timeout=(5,12))
     r.raise_for_status()
@@ -5685,9 +5665,8 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
             if not expiries: raise ValueError('No available expiries')
             expiry=expiry or expiries[0]
             if expiry not in expiries: return jsonify(message='Expiry unavailable'),400
-            if not record_only: INDEX_OI_ACTIVE[(name,expiry)]=time.time()
             ck=('chain',name,expiry); cached=INDEX_OI_CACHE.get(ck)
-            if not cached or time.time()-cached[0]>=INDEX_OI_REFRESH:
+            if not cached or time.time()-cached[0]>=15:
                 chain=index_oi_get('option/chain',{'instrument_key':key,'expiry_date':expiry})
                 rows=[]
                 for x in chain:
@@ -5699,28 +5678,25 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
                 cached=(time.time(),rows); INDEX_OI_CACHE[ck]=cached
             stamp,rows=cached; ce=sum(x['ce'] for x in rows); pe=sum(x['pe'] for x in rows)
             storekey='indexoi:'+name+':'+expiry+':'+day
-            record=db.session.get(HistoricalCandleStore,storekey); samples=json.loads(record.candles_json) if record else []
+            samples=_market_cache_read(storekey)[0] or []
             observed=datetime.fromtimestamp(stamp,pytz.timezone('Asia/Kolkata'))
             if observed.weekday()<5 and (9,15)<=(observed.hour,observed.minute)<(15,30) and (not samples or stamp>samples[-1][0]):
-                samples.append([stamp,ce,pe]); db.session.merge(HistoricalCandleStore(cache_key=storekey,candles_json=json.dumps(samples),updated_at=datetime.utcnow())); db.session.commit()
+                samples.append([stamp,ce,pe]); _market_cache_write(storekey,samples)
             strikekey='strikeoi:v2:'+name+':'+expiry+':'+day
-            sr=db.session.get(HistoricalCandleStore,strikekey)
-            snapshots=json.loads(sr.candles_json) if sr else []
-            if observed.weekday()<5 and (9,15)<=(observed.hour,observed.minute)<(15,30) and (not snapshots or stamp-snapshots[-1][0]>=INDEX_OI_REFRESH):
+            snapshots=_market_cache_read(strikekey)[0] or []
+            if observed.weekday()<5 and (9,15)<=(observed.hour,observed.minute)<(15,30) and (not snapshots or stamp-snapshots[-1][0]>=15):
                 snapshots.append([stamp,[[x['strike'],x['ce'],x['pe'],x['dc'],x['dp']] for x in rows]])
-                db.session.merge(HistoricalCandleStore(cache_key=strikekey,candles_json=json.dumps(snapshots),updated_at=datetime.utcnow())); db.session.commit()
+                _market_cache_write(strikekey,snapshots)
             if record_only: return None
             if not snapshots:
-                prior=HistoricalCandleStore.query.filter(HistoricalCandleStore.cache_key.like('strikeoi:v2:'+name+':'+expiry+':%')).order_by(HistoricalCandleStore.cache_key.desc()).first()
-                if prior: snapshots=json.loads(prior.candles_json)
+                snapshots=_market_cache_read('strikeoi:v2:'+name+':'+expiry+':',prefix=True)[0] or []
             baselines={}
-            for minutes in (1,3,5,10,15,30,60,120,180):
+            for minutes in (5,10,15,30,60,120,180):
                 target=stamp-minutes*60
-                candidates=[a for a in snapshots if a[0]<=target and target-a[0]<=min(90, max(15, minutes*30)) and datetime.fromtimestamp(a[0],pytz.timezone('Asia/Kolkata')).date()==observed.date() and (9,15)<=(observed.hour,observed.minute)<(15,30) and observed.weekday()<5]
+                candidates=[a for a in snapshots if a[0]<=target and target-a[0]<=90 and datetime.fromtimestamp(a[0],pytz.timezone('Asia/Kolkata')).date()==observed.date() and (9,15)<=(observed.hour,observed.minute)<(15,30) and observed.weekday()<5]
                 if candidates: baselines[str(minutes)]=candidates[-1]
             if not samples:
-                prior=HistoricalCandleStore.query.filter(HistoricalCandleStore.cache_key.like('indexoi:'+name+':'+expiry+':%')).order_by(HistoricalCandleStore.cache_key.desc()).first()
-                if prior: samples=json.loads(prior.candles_json)
+                samples=_market_cache_read('indexoi:'+name+':'+expiry+':',prefix=True)[0] or []
             charts=[{},{}]; interval=int(tf)*60
             for t,c,q in samples:
                 anchor=int(datetime.fromtimestamp(t,pytz.timezone('Asia/Kolkata')).replace(hour=9,minute=15,second=0,microsecond=0).timestamp())
@@ -5730,11 +5706,9 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
                     else:
                         b=chart[bucket]; b['high']=max(b['high'],v); b['low']=min(b['low'],v); b['close']=v
         price=[]
-        pricekey=(name,tf)
-        pricecache=INDEX_OI_PRICE_CACHE.get(pricekey)
         try:
             try:
-                raw=pricecache[1] if pricecache and time.time()-pricecache[0]<15 else _pb_candles(key,int(tf),diagnostic=True)
+                raw=_pb_candles(key,int(tf),diagnostic=True)
             except Exception:
                 raw=[]
             if not raw:
@@ -5744,7 +5718,6 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
                 resp.raise_for_status()
                 raw=resp.json().get('data',{}).get('candles',[])
             if raw:
-                if not pricecache or raw is not pricecache[1]: INDEX_OI_PRICE_CACHE[pricekey]=(time.time(),raw)
                 latest=max(str(x[0])[:10] for x in raw)
                 raw=sorted((x for x in raw if str(x[0])[:10]==latest),key=lambda x:x[0])
             valid={}
@@ -5757,13 +5730,7 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
             price=[valid[t] for t in sorted(valid)]
         except Exception as exc: app.logger.warning('Index price candles unavailable: %s',type(exc).__name__)
         spot=next((float(x['spot']) for x in rows if isinstance(x.get('spot'),(int,float)) and math.isfinite(x['spot']) and x['spot']>0),None)
-        # Update the forming price candle from the observed underlying quote only.
-        if spot and observed.weekday()<5 and (9,15)<=(observed.hour,observed.minute)<(15,30):
-            anchor=int(observed.replace(hour=9,minute=15,second=0,microsecond=0).timestamp())
-            bucket=anchor+(int(stamp)-anchor)//interval*interval
-            if price and price[-1]['time']==bucket:
-                b=price[-1]; b.update(high=max(b['high'],spot),low=min(b['low'],spot),close=spot)
-        return jsonify(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=price,updated=stamp,server_time=time.time(),source='Upstox REST snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
+        return jsonify(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=price,updated=stamp,source='Upstox REST snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
     except Exception as e:
         db.session.rollback(); app.logger.warning('Index OI unavailable: %s',type(e).__name__)
         return jsonify(message='Upstox data unavailable. Check token, exchange access and API limits.'),503
@@ -5774,16 +5741,12 @@ def index_oi_background():
         try:
             now=datetime.now(pytz.timezone('Asia/Kolkata'))
             if now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30):
-                with INDEX_OI_LOCK:
-                    active=[k for k,v in INDEX_OI_ACTIVE.items() if time.time()-v<120]
-                    for k in list(INDEX_OI_ACTIVE):
-                        if k not in active: INDEX_OI_ACTIVE.pop(k,None)
-                for name,expiry in [(n, "") for n in INDEX_OI_KEYS]+active:
+                for name in INDEX_OI_KEYS:
                     with app.app_context():
-                        index_oi_collect(name,expiry,record_only=True)
+                        index_oi_collect(name,record_only=True)
         except Exception as exc:
             app.logger.warning('Index OI background: %s',type(exc).__name__)
-        time.sleep(5)
+        time.sleep(30)
 
 if os.getenv('INDEX_OI_BACKGROUND','1')=='1':
     threading.Thread(target=index_oi_background,daemon=True,name='index-oi-recorder').start()

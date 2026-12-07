@@ -1852,10 +1852,16 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       if(Date.now()-msLast<10000)return;
       msBusy=true;msLast=Date.now();
       try{
-        const res=await fetch('/api/momentum-stability',{cache:'no-store'});
-        if(!res.ok) throw Error('Feed unavailable');
-        msPayload=await res.json();
-      }catch(e){msPayload={rows:[],warnings:[],message:'Data unavailable — shortlist withheld'};}
+        const controller=new AbortController();
+        const timer=setTimeout(()=>controller.abort(),20000);
+        try {
+          const res=await fetch('/api/momentum-stability',{cache:'no-store',credentials:'same-origin',signal:controller.signal});
+          const data=await res.json().catch(()=>null);
+          if(!res.ok) throw Error(res.status===404?'Scanner API missing — deploy updated server.py':res.status===401?'Session expired — sign in again':res.status===403?'Scanner access denied — check subscription':`Scanner API HTTP ${res.status}`);
+          if(!data || data.status!=='success') throw Error('Invalid scanner API response');
+          msPayload=data;
+        } finally {clearTimeout(timer);}
+      }catch(e){console.warn('Momentum scanner:',e);msPayload={rows:[],warnings:[],message:e.name==='AbortError'?'Scanner request timed out — retrying':(e.message||'Scanner unavailable')+' — retrying'};}
       finally{msBusy=false;if(currentFilter==='MOMENTUM_STABILITY')msRender();}
     }
     const msExpanded=new Set();
@@ -1899,9 +1905,9 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       const setCount=(id,n)=>document.getElementById(id).textContent=hasScan?n:'—';
       setCount('ms-strong-count',preliminary?'—':strong.length);setCount('ms-watch-count',watch.length);setCount('ms-reject-count',rejected.length);
       document.getElementById('ms-status').textContent=(stale?'Data stale — results hidden':p.message||'Loading verified candles…')+(p.busy?' · Scanning '+(p.progress||0)+'/'+(p.scanTotal||'…'):'')+(p.updated&&!stale?' · '+new Date(p.updated*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):'');
-      document.getElementById('ms-coverage').textContent=hasScan?`${p.quoteCount||0}/${p.universeCount||0} F&O quotes · ${p.checked} stocks candle-checked in this cycle. Remaining stocks may await rotation.`+(search?` · Search: ${search}`:''):'Waiting for a completed scan.';
+      document.getElementById('ms-coverage').textContent=hasScan?`${p.quoteCount||0}/${p.universeCount||0} F&O quotes · ${p.checked} stocks candle-checked in this cycle. Remaining stocks may await rotation.`+(search?` · Search: ${search}`:''):(p.message||'Waiting for a completed scan.');
       if(unavailable.length)document.getElementById('ms-coverage').textContent+=' · '+unavailable.length+' stocks awaiting valid data';
-      document.getElementById('ms-diagnostics').innerHTML=rejected.length?rejected.map(([sym,why])=>`<div class="ms-reject"><strong>${msEsc(sym)}</strong><span class="val-down">${msEsc(msSimpleReason(why))}</span><small style="width:100%;color:var(--muted)">${msEsc(why)}</small></div>`).join(''):(search&&!visible.length?'No matching stock checked in this cycle, or outside F&O.':hasScan?'No matching rejected stocks.':'Awaiting scan diagnostics.');
+      document.getElementById('ms-diagnostics').innerHTML=(rejected.length||unavailable.length)?[...rejected,...unavailable].map(([sym,why])=>`<div class="ms-reject"><strong>${msEsc(sym)}</strong><span class="val-down">${msEsc(msSimpleReason(why))}</span><small style="width:100%;color:var(--muted)">${msEsc(why)}</small></div>`).join(''):(search&&!visible.length?'No matching stock checked in this cycle, or outside F&O.':hasScan?'No matching rejected stocks.':'Awaiting scan diagnostics.');
       const fmt=(v,n=2)=>v==null||!Number.isFinite(Number(v))?'—':Number(v).toFixed(n);
       const renderRow=r=>{
         const bull=r.direction==='Bullish',color=bull?'val-up':'val-down',open=msExpanded.has(r.symbol);
@@ -1913,7 +1919,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         const weakening=r.warning==='Weakening'||/weakening/i.test(r.context||'');
         return `<tr><td>${sfpStar(r.symbol)}<a class="stock-link" target="_blank" rel="noopener" href="https://in.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(r.symbol)}">${msEsc(r.symbol)}</a><button type="button" class="ms-expand" aria-expanded="${open}" onclick="${action}">${open?'− Hide details':'+ Details'}</button></td><td class="${color}">${msEsc(r.direction)}</td><td class="${color}"><b>${msEsc(r.score)}/100</b></td><td><span class="badge ${r.priority?'badge-green':'badge-yellow'}">${r.preliminary?'Preliminary':r.priority?'Strong':'Watch'}</span>${weakening?'<small style="display:block;color:var(--primary);margin-top:4px">Weakening</small>':''}</td></tr>${open?`<tr class="ms-detail-row"><td colspan="4"><div class="ms-detail-grid">${fields.map(([k,v])=>`<div><small>${msEsc(k)}</small><strong>${msEsc(v??'—')}</strong></div>`).join('')}</div>${scores.length>1?`<svg viewBox="0 0 100 36" width="100" height="36" class="${color}"><polyline points="${points}" stroke="currentColor" stroke-width="2" fill="none"/></svg>`:''}</td></tr>`:''}`;
       };
-      const fill=(id,list,msg)=>document.getElementById(id).innerHTML=list.map(renderRow).join('')||`<tr><td colspan="4" class="ms-empty">${msg}</td></tr>`;
+      const fill=(id,list,msg)=>document.getElementById(id).innerHTML=list.map(renderRow).join('')||`<tr><td colspan="4" class="ms-empty">${msEsc(msg)}</td></tr>`;
       fill('ms-bullish',strong.filter(r=>r.direction==='Bullish'),emptyMessage||'No matching priority bullish stocks');
       fill('ms-bearish',strong.filter(r=>r.direction==='Bearish'),emptyMessage||'No matching priority bearish stocks');
       fill('ms-watch',watch,(!hasScan||stale?emptyMessage:null)||'No matching observations in this cycle');

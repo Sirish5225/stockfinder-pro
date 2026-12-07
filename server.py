@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import re
 import secrets
 import json
@@ -40,7 +41,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
 CORS(app)
-app.secret_key = os.getenv("FLASK_SECRET_KEY", "9f31b85adc90a103684b3c46ac83610a28f9a7b0a99d92bf2c0872e84e8591fe")
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "")
 if not app.secret_key:
     raise RuntimeError("Set FLASK_SECRET_KEY in your environment before starting StockFinder Pro")
 app.config["SESSION_COOKIE_HTTPONLY"] = True
@@ -62,6 +63,16 @@ if database_url:
     app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True, 'pool_recycle': 300, 'connect_args': {'connect_timeout': 10}}
 
 db = SQLAlchemy(app)
+
+@app.errorhandler(OperationalError)
+@app.errorhandler(InterfaceError)
+def database_temporarily_unavailable(error):
+    db.session.rollback()
+    app.logger.warning('Account database unavailable: %s', type(error).__name__)
+    if request.path.startswith('/api/'):
+        return jsonify(status='error', message='Account database temporarily unavailable. Please retry.'), 503
+    return 'Account database temporarily unavailable. Please retry shortly.', 503
+
 app.logger.warning(
     "ACTIVE DATABASE TYPE: %s",
     app.config["SQLALCHEMY_DATABASE_URI"].split(":", 1)[0]
@@ -247,8 +258,8 @@ class UserPreference(db.Model):
 
 PLAN_DETAILS = {'monthly': (99900, 1), 'quarterly': (149900, 3),
                 'halfyearly': (299900, 6), 'yearly': (499900, 12)}
-RAZORPAY_KEY_ID = os.getenv('RAZORPAY_KEY_ID', 'rzp_test_U19SAifu5yCSpA').strip()
-RAZORPAY_KEY_SECRET = os.getenv('RAZORPAY_KEY_SECRET', 'BgsOKO8Ts1NBBUBbE8lUs9Ap').strip()
+RAZORPAY_KEY_ID = os.getenv('RAZORPAY_KEY_ID', "").strip()
+RAZORPAY_KEY_SECRET = os.getenv('RAZORPAY_KEY_SECRET', "").strip()
 
 def current_user():
     email = session.get('user')
@@ -529,7 +540,7 @@ adapter = HTTPAdapter(
 HTTP_SESSION.mount("https://", adapter)
 HTTP_SESSION.mount("http://", adapter)
 
-UPSTOX_ACCESS_TOKEN = os.getenv("UPSTOX_ACCESS_TOKEN", "eyJ0eXAiOiJKV1QiLCJrZXlfaWQiOiJza192MS4wIiwiYWxnIjoiSFMyNTYifQ.eyJzdWIiOiJDTDgwMDQiLCJqdGkiOiI2YTZlZGU0YTdkMDdkYzI0NTcxY2IwNjgiLCJpc011bHRpQ2xpZW50IjpmYWxzZSwiaXNQbHVzUGxhbiI6ZmFsc2UsImlzRXh0ZW5kZWQiOnRydWUsImlhdCI6MTc4NTY1MDc2MiwiaXNzIjoidWRhcGktZ2F0ZXdheS1zZXJ2aWNlIiwiZXhwIjoxODE3MjQ0MDAwfQ.QevX5BwRdiDzZNmuSc0CGqDZcN5VP1qK6GXbvziEAik").strip()
+UPSTOX_ACCESS_TOKEN = os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
 
 QUOTE_CACHE = {
     "FO": {"data": [], "last_updated": 0},
@@ -1936,59 +1947,62 @@ HISTORY_FETCH_LOCKS_GUARD = threading.Lock()
 HISTORY_CACHE_SECONDS = int(os.getenv("SFP_HISTORY_CACHE_SECONDS", str(4 * 3600)))
 HISTORY_YEARS = 4
 
-# Rebuildable market data only: never send candle or OI payloads to account PostgreSQL.
-# Set SFP_MARKET_CACHE_DIR to a persistent disk path if available.
-import sqlite3
-from contextlib import closing
-MARKET_CACHE_DIR = Path(os.getenv('SFP_MARKET_CACHE_DIR', os.path.join(basedir, '.market_cache')))
+# Rebuildable market data is isolated from the account PostgreSQL database.
+# Render's default filesystem is ephemeral; mount a persistent disk if cache
+# survival across deploys is required. No user/account data is stored here.
+MARKET_CACHE_PATH = os.getenv('SFP_MARKET_CACHE_PATH', os.path.join(basedir, 'market_cache.sqlite3'))
 MARKET_CACHE_LOCK = threading.RLock()
-MARKET_CACHE_MAX_BYTES = 96 * 1024 * 1024
-MARKET_CACHE_LAST_CLEAN = 0
+MARKET_CACHE_READY = False
 
-def _market_cache_open():
-    MARKET_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(MARKET_CACHE_DIR / 'market.sqlite3'), timeout=10)
-    conn.execute('CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, payload BLOB NOT NULL, updated REAL NOT NULL)')
-    return conn
-
-def _market_cache_read(key, prefix=False):
+def _market_cache_connect():
+    global MARKET_CACHE_READY
+    conn = sqlite3.connect(MARKET_CACHE_PATH, timeout=15)
     try:
-        with MARKET_CACHE_LOCK, closing(_market_cache_open()) as conn:
-            if prefix:
-                row = conn.execute('SELECT payload, updated FROM cache WHERE substr(k,1,?)=? ORDER BY k DESC LIMIT 1', (len(key),key)).fetchone()
-            else:
-                row = conn.execute('SELECT payload, updated FROM cache WHERE k=?', (key,)).fetchone()
-            if row:
-                return json.loads(gzip.decompress(row[0])), datetime.utcfromtimestamp(row[1])
-    except (OSError, sqlite3.Error, ValueError, EOFError) as exc:
+        if not MARKET_CACHE_READY:
+            conn.execute('PRAGMA journal_mode=WAL')
+            conn.execute('CREATE TABLE IF NOT EXISTS market_cache (kind TEXT NOT NULL, cache_key TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(kind, cache_key))')
+            conn.commit()
+            MARKET_CACHE_READY = True
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+def _market_cache_read(kind, key, prefix=False):
+    try:
+        with MARKET_CACHE_LOCK:
+            conn = _market_cache_connect()
+            try:
+                if prefix:
+                    row = conn.execute('SELECT payload, updated_at FROM market_cache WHERE kind=? AND substr(cache_key,1,?)=? ORDER BY cache_key DESC LIMIT 1', (kind,len(key),key)).fetchone()
+                else:
+                    row = conn.execute('SELECT payload, updated_at FROM market_cache WHERE kind=? AND cache_key=?', (kind,key)).fetchone()
+            finally: conn.close()
+        if row: return json.loads(row[0]), datetime.fromisoformat(row[1])
+    except Exception as exc:
         app.logger.warning('Local market cache read: %s', type(exc).__name__)
     return None, None
 
-def _market_cache_write(key, data):
-    global MARKET_CACHE_LAST_CLEAN
+def _market_cache_write(kind, key, data):
     try:
-        blob = gzip.compress(json.dumps(data,separators=(',', ':')).encode(), compresslevel=3)
-        if len(blob) > MARKET_CACHE_MAX_BYTES: return
-        now = time.time()
-        with MARKET_CACHE_LOCK, closing(_market_cache_open()) as conn, conn:
-            conn.execute('INSERT OR REPLACE INTO cache VALUES (?,?,?)',(key,blob,now))
-            if now - MARKET_CACHE_LAST_CLEAN >= 60:
-                conn.execute('DELETE FROM cache WHERE updated < ?', (now-14*86400,))
-                total = conn.execute('SELECT coalesce(sum(length(payload)),0) FROM cache').fetchone()[0]
-                if total > MARKET_CACHE_MAX_BYTES:
-                    for k,n in conn.execute('SELECT k,length(payload) FROM cache ORDER BY updated').fetchall():
-                        conn.execute('DELETE FROM cache WHERE k=?',(k,))
-                        total -= n
-                        if total <= MARKET_CACHE_MAX_BYTES: break
-                MARKET_CACHE_LAST_CLEAN = now
-    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+        with MARKET_CACHE_LOCK:
+            conn = _market_cache_connect()
+            try:
+                conn.execute('INSERT INTO market_cache(kind,cache_key,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(kind,cache_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at', (kind,key,json.dumps(data,separators=(',',':')),datetime.utcnow().isoformat()))
+                if kind == 'oi':
+                    conn.execute('DELETE FROM market_cache WHERE kind=? AND updated_at<?', ('oi',(datetime.utcnow()-timedelta(days=7)).isoformat()))
+                conn.commit()
+            finally: conn.close()
+        return True
+    except Exception as exc:
         app.logger.warning('Local market cache write: %s', type(exc).__name__)
+        return False
 
 def _read_stored_candles(key):
-    return _market_cache_read('history:'+key)
+    return _market_cache_read('candles', key)
 
 def _save_stored_candles(key, candles):
-    _market_cache_write('history:'+key, candles)
+    return _market_cache_write('candles', key, candles)
 
 HISTORY_API_SLOTS = threading.BoundedSemaphore(int(os.getenv('SFP_HISTORY_API_CONCURRENCY', '6')))
 
@@ -2113,7 +2127,7 @@ def fetch_historical_candles(instrument_key, interval):
                 if errors==0:
                     by_stamp={str(c[0]):c for c in (stored or []) if isinstance(c, (list, tuple)) and len(c)>=6}
                     by_stamp.update({str(c[0]):c for c in downloaded if isinstance(c, (list, tuple)) and len(c)>=6})
-                    raw=[by_stamp[k] for k in sorted(by_stamp) if k[:10]>=oldest.isoformat()]
+                    raw=[by_stamp[k] for k in sorted(by_stamp)]
                     if raw: _save_stored_candles(raw_key,raw)
                 else:
                     raw=stored if stored is not None else []
@@ -3704,7 +3718,8 @@ PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
 
 def _stored_zone_snapshot(univ_key, tf):
-    return _market_cache_read('zone:'+_zone_store_key(univ_key, tf))
+    data, updated = _market_cache_read('zones', _zone_store_key(univ_key, tf))
+    return (data, updated) if isinstance(data, list) else (None, None)
 
 def zone_universe(items):
     result = list(items)
@@ -3832,7 +3847,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
 
 
         results.sort(key=lambda x: (cmp_distance(x), x.get('symbol', '')))
-        _market_cache_write('zone:'+_zone_store_key(univ_key, tf), results)
+        _market_cache_write('zones', _zone_store_key(univ_key, tf), results)
         with ZONE_CACHE_LOCK:
             entry = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
             entry[tf] = results
@@ -3928,7 +3943,7 @@ def zone_screener():
         if not persisted and stale and job:
             with ZONE_JOBS_LOCK:
                 return jsonify(status='success', data=[z for z in job['data'] if int(z.get('testCount', 0) or 0) <= 1], done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), source='scan')
-        return jsonify(status='success', data=persisted, done=True, completed=len(target_universe), total=len(target_universe), source='local-cache', stale=stale, refreshing=refreshing, updatedAt=updated_at.isoformat() if updated_at else None)
+        return jsonify(status='success', data=persisted, done=True, completed=len(target_universe), total=len(target_universe), source='database', stale=stale, refreshing=refreshing, updatedAt=updated_at.isoformat() if updated_at else None)
     _begin_zone_job(univ_key, tf, target_universe, force=force_refresh)
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
@@ -5678,25 +5693,25 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
                 cached=(time.time(),rows); INDEX_OI_CACHE[ck]=cached
             stamp,rows=cached; ce=sum(x['ce'] for x in rows); pe=sum(x['pe'] for x in rows)
             storekey='indexoi:'+name+':'+expiry+':'+day
-            samples=_market_cache_read(storekey)[0] or []
+            samples=_market_cache_read('oi',storekey)[0] or []
             observed=datetime.fromtimestamp(stamp,pytz.timezone('Asia/Kolkata'))
             if observed.weekday()<5 and (9,15)<=(observed.hour,observed.minute)<(15,30) and (not samples or stamp>samples[-1][0]):
-                samples.append([stamp,ce,pe]); _market_cache_write(storekey,samples)
+                samples.append([stamp,ce,pe]); _market_cache_write('oi',storekey,samples)
             strikekey='strikeoi:v2:'+name+':'+expiry+':'+day
-            snapshots=_market_cache_read(strikekey)[0] or []
+            snapshots=_market_cache_read('oi',strikekey)[0] or []
             if observed.weekday()<5 and (9,15)<=(observed.hour,observed.minute)<(15,30) and (not snapshots or stamp-snapshots[-1][0]>=15):
                 snapshots.append([stamp,[[x['strike'],x['ce'],x['pe'],x['dc'],x['dp']] for x in rows]])
-                _market_cache_write(strikekey,snapshots)
+                _market_cache_write('oi',strikekey,snapshots)
             if record_only: return None
             if not snapshots:
-                snapshots=_market_cache_read('strikeoi:v2:'+name+':'+expiry+':',prefix=True)[0] or []
+                snapshots=_market_cache_read('oi','strikeoi:v2:'+name+':'+expiry+':',prefix=True)[0] or []
             baselines={}
             for minutes in (5,10,15,30,60,120,180):
                 target=stamp-minutes*60
                 candidates=[a for a in snapshots if a[0]<=target and target-a[0]<=90 and datetime.fromtimestamp(a[0],pytz.timezone('Asia/Kolkata')).date()==observed.date() and (9,15)<=(observed.hour,observed.minute)<(15,30) and observed.weekday()<5]
                 if candidates: baselines[str(minutes)]=candidates[-1]
             if not samples:
-                samples=_market_cache_read('indexoi:'+name+':'+expiry+':',prefix=True)[0] or []
+                samples=_market_cache_read('oi','indexoi:'+name+':'+expiry+':',prefix=True)[0] or []
             charts=[{},{}]; interval=int(tf)*60
             for t,c,q in samples:
                 anchor=int(datetime.fromtimestamp(t,pytz.timezone('Asia/Kolkata')).replace(hour=9,minute=15,second=0,microsecond=0).timestamp())

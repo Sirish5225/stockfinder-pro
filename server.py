@@ -2054,11 +2054,65 @@ def _market_cache_write(kind, key, data, updated_at=None):
         app.logger.warning('Local market cache write: %s', type(exc).__name__)
         return False
 
-def _read_stored_candles(key):
-    return _market_cache_read('candles', key)
+# Durable history is restricted to the small F&O universe and three raw
+# intervals. Never persist intraday candles or option replay data here.
+HISTORY_DURABLE_MAX = 128 * 1024
+HISTORY_DURABLE_RAW_MAX = 2 * 1024 * 1024
 
-def _save_stored_candles(key, candles):
-    return _market_cache_write('candles', key, candles)
+def _history_durable_interval(key):
+    if not database_url or os.getenv('SFP_DURABLE_CANDLES','1') != '1': return None
+    for tf in ('day','week','month'):
+        suffix = '_'+tf+'_4y_v1'
+        if key.endswith(suffix):
+            instrument = key[:-len(suffix)]
+            if any(x.get('isin') == instrument for x in GLOBAL_MARKET_UNIVERSE) or any(x.get('isin') == instrument for x in MARKET_INDICES[:3]):
+                return tf
+    return None
+
+def _read_stored_candles(key):
+    rows, stamp = _market_cache_read('candles', key)
+    if rows: return rows, stamp
+    if not _history_durable_interval(key): return rows, stamp
+    try:
+        with app.app_context():
+            with db.engine.connect() as conn:
+                row=conn.execute(text('SELECT candles_json,updated_at FROM historical_candle_store WHERE cache_key=:key AND length(candles_json)<=:lim'),{'key':'gz1:'+key,'lim':HISTORY_DURABLE_MAX}).first()
+        if not row or not row[0].startswith('gz1:'): return rows,stamp
+        with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(row[0][4:],validate=True))) as f:
+            raw=f.read(HISTORY_DURABLE_RAW_MAX+1)
+        if len(raw)>HISTORY_DURABLE_RAW_MAX: return rows,stamp
+        candles=json.loads(raw)
+        if not isinstance(candles,list) or not candles or not all(isinstance(c,list) and len(c)>=6 for c in candles): return rows,stamp
+        updated=row[1] if isinstance(row[1],datetime) else datetime.fromisoformat(row[1])
+        _market_cache_write('candles',key,candles,updated_at=updated)
+        return candles,updated
+    except Exception as exc:
+        app.logger.warning('Durable history read: %s',type(exc).__name__)
+    return rows,stamp
+
+def _save_stored_candles(key, candles, updated_at=None):
+    updated=updated_at or datetime.utcnow()
+    local_ok=_market_cache_write('candles',key,candles,updated_at=updated)
+    tf=_history_durable_interval(key)
+    if not tf or not candles: return local_ok
+    try:
+        raw=json.dumps(candles,separators=(',',':')).encode('utf-8')
+        if len(raw)>HISTORY_DURABLE_RAW_MAX: return local_ok
+        packed='gz1:'+base64.b64encode(gzip.compress(raw,compresslevel=3)).decode('ascii')
+        if len(packed)>HISTORY_DURABLE_MAX: return local_ok
+        with app.app_context():
+            with db.engine.begin() as conn:
+                # Read timestamp only; never download a full payload to update it.
+                remote_key='gz1:'+key
+                previous=conn.execute(text('SELECT updated_at FROM historical_candle_store WHERE cache_key=:key'),{'key':remote_key}).scalar()
+                if previous is not None:
+                    previous=previous if isinstance(previous,datetime) else datetime.fromisoformat(previous)
+                    old_epoch,new_epoch=_zone_epoch(previous),_zone_epoch(updated)
+                    if old_epoch>=new_epoch or _zone_period_marker(tf,old_epoch)==_zone_period_marker(tf,new_epoch): return local_ok
+                conn.execute(text('INSERT INTO historical_candle_store(cache_key,candles_json,updated_at) VALUES(:key,:payload,:updated) ON CONFLICT(cache_key) DO UPDATE SET candles_json=excluded.candles_json,updated_at=excluded.updated_at WHERE historical_candle_store.updated_at<excluded.updated_at'),{'key':remote_key,'payload':packed,'updated':updated})
+    except Exception as exc:
+        app.logger.warning('Durable history write: %s',type(exc).__name__)
+    return local_ok
 
 HISTORY_API_SLOTS = threading.BoundedSemaphore(int(os.getenv('SFP_HISTORY_API_CONCURRENCY', '6')))
 
@@ -2154,7 +2208,14 @@ def fetch_historical_candles(instrument_key, interval):
                         begin = max(oldest, last_date-timedelta(days=45))
                     except (ValueError, TypeError):
                         begin = max(oldest, today-timedelta(days=65))
-                    windows = [(begin,today)]
+                    if api_interval == 'day':
+                        end_date=today
+                        while end_date>=begin:
+                            window_start=max(begin,end_date-timedelta(days=364))
+                            windows.append((window_start,end_date))
+                            end_date=window_start-timedelta(days=1)
+                    else:
+                        windows = [(begin,today)]
                 elif api_interval in ('week', 'month'):
                     # Upstox V2 weekly/monthly supports a ten-year request window.
                     windows = [(oldest, today)]
@@ -2190,8 +2251,8 @@ def fetch_historical_candles(instrument_key, interval):
                 if errors==0:
                     by_stamp={str(c[0]):c for c in (stored or []) if isinstance(c, (list, tuple)) and len(c)>=6}
                     by_stamp.update({str(c[0]):c for c in downloaded if isinstance(c, (list, tuple)) and len(c)>=6})
-                    raw=[by_stamp[k] for k in sorted(by_stamp)]
-                    if raw: _market_cache_write('candles',raw_key,raw,updated_at=datetime.fromtimestamp(history_started,timezone.utc).replace(tzinfo=None))
+                    raw=[by_stamp[k] for k in sorted(by_stamp) if k[:10]>=oldest.isoformat()]
+                    if raw: _save_stored_candles(raw_key,raw,updated_at=datetime.fromtimestamp(history_started,timezone.utc).replace(tzinfo=None))
                 else:
                     refresh_failed = True
                     raw=stored if stored is not None else []

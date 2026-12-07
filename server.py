@@ -5497,13 +5497,21 @@ def _ms_select(candidates, previous):
 def _ms_worker(now, previous):
     global MS_ROTATE
     try:
-        quotes=fetch_live_upstox_quotes('FO')
-        if not isinstance(quotes,list) or not quotes: raise RuntimeError('Quote feed unavailable')
+        with app.app_context():
+            quotes=fetch_live_upstox_quotes('FO')
+        if not isinstance(quotes,list) or not quotes:
+            raise RuntimeError('Quote feed unavailable: '+str(quotes.get('error','No quotes') if isinstance(quotes,dict) else 'No quotes'))
         _, universe=get_active_universe_list('FO')
         mapping={x['symbol']:x for x in universe}
-        qmap={q['symbol']:q for q in quotes if q['symbol'] in mapping and math.isfinite(float(q['pricePct'])) and float(q['ltp'])>0}
+        qmap={}
+        for q in quotes:
+            try:
+                if q['symbol'] in mapping and math.isfinite(float(q['pricePct'])) and math.isfinite(float(q['ltp'])) and float(q['ltp'])>0:
+                    qmap[q['symbol']]=dict(q,ltp=float(q['ltp']),pricePct=float(q['pricePct']))
+            except (KeyError, TypeError, ValueError):
+                continue
         quotes=list(qmap.values())
-        if not quotes or len(quotes)<max(1,len(mapping)*0.8): raise RuntimeError('Incomplete quote feed')
+        if not quotes or len(quotes)<max(1,len(mapping)*0.8): raise RuntimeError(f'Incomplete quote feed ({len(quotes)}/{len(mapping)})')
         market=sum(float(q['pricePct']) for q in quotes)/len(quotes)
         buckets={}
         for q in quotes: buckets.setdefault(q['sector'],[]).append(float(q['pricePct']))
@@ -5530,7 +5538,8 @@ def _ms_worker(now, previous):
                 try:
                     row,reason=job.result(); diagnostics[symbol]=reason
                     if row: candidates.append(row)
-                except Exception:
+                except Exception as exc:
+                    app.logger.warning('Momentum candle processing %s: %s',symbol,type(exc).__name__)
                     errors+=1; diagnostics[symbol]='Candle processing error'
         old={r['symbol']:r for r in previous}; warnings=[]
         # A previous structural boundary must not silently move against a shortlisted stock.
@@ -5562,7 +5571,9 @@ def _ms_worker(now, previous):
             warnings.append({'symbol':r['symbol'],'reason':reason})
         with MS_LOCK: MS_STATE.update(rows=selected,qualifiedRows=sorted(candidates,key=lambda r:(r['direction'],-r['score'],r['symbol'])),warnings=warnings,checked=checked,updated=time.time(),diagnostics=diagnostics,universeCount=len(mapping),quoteCount=len(quotes),message=('Preliminary observation — not confirmed' if (now.hour,now.minute)<(10,0) else 'Observational shortlist' if selected else 'No confirmed stocks in this scan — see diagnostics') + (f' · {errors} candidate errors' if errors else ''))
     except Exception as exc:
-        with MS_LOCK: MS_STATE.update(rows=[],qualifiedRows=[],warnings=[],updated=time.time(),message='Market data unavailable; shortlist withheld',checked=0,diagnostics={},universeCount=0,quoteCount=0)
+        app.logger.exception('Momentum stability scan failed')
+        detail=str(exc) if isinstance(exc,RuntimeError) and str(exc).startswith(('Quote feed unavailable:', 'Incomplete quote feed')) else type(exc).__name__
+        with MS_LOCK: MS_STATE.update(rows=[],qualifiedRows=[],warnings=[],updated=time.time(),message='Momentum scan failed: '+detail,checked=0,diagnostics={},universeCount=0,quoteCount=0)
     finally:
         with MS_LOCK: MS_STATE['busy']=False
 
@@ -5585,7 +5596,13 @@ def momentum_stability():
             payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},checked=0,updated=0,message='Waiting for confirmed scan')
         if not payload['updated'] or time.time()-payload['updated']>120:
             payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},message='Refreshing / awaiting verified candle data')
-        return jsonify(status='success',**payload)
+        def normalize(value):
+            if isinstance(value, np.generic): return normalize(value.item())
+            if isinstance(value, float) and not math.isfinite(value): return None
+            if isinstance(value, dict): return {k:normalize(v) for k,v in value.items()}
+            if isinstance(value, (list,tuple)): return [normalize(v) for v in value]
+            return value
+        return jsonify(status='success',**normalize(payload))
 
 # Support assistant: local help is always available; external model is opt-in.
 _SUPPORT_RATE = {}

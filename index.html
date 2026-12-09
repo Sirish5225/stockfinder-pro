@@ -1689,7 +1689,21 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       try { localStorage.setItem('sfp_compact_view', c ? '1' : '0'); } catch(e) {}
     }
     function toggleAutoRefresh(c) { c ? startIntervals() : stopIntervals(); }
-    function startIntervals() { if (!autoRefreshInterval) autoRefreshInterval = setInterval(fetchData, 10000); if (!tickerInterval) tickerInterval = setInterval(fetchTickerBar, 30000); }
+    // Keep live cadence during regular NSE hours; closed-market auto refresh every 2 min.
+    // Manual refresh, universe switches and independent market pulse remain unchanged.
+    let sfpLastAutoQuote=0, sfpLastAutoTicker=0;
+    function sfpRegularMarketHours(){
+      const india=new Date(Date.now()+19800000), day=india.getUTCDay(), minute=india.getUTCHours()*60+india.getUTCMinutes();
+      return day>=1&&day<=5&&minute>=555&&minute<930;
+    }
+    function sfpAutoTick(fn,isTicker){
+      if(document.hidden||window.sfpLeaving)return;
+      const now=Date.now(), last=isTicker?sfpLastAutoTicker:sfpLastAutoQuote;
+      if(!sfpRegularMarketHours()&&now-last<120000)return;
+      if(isTicker)sfpLastAutoTicker=now;else sfpLastAutoQuote=now;
+      fn();
+    }
+    function startIntervals() { if (!autoRefreshInterval) autoRefreshInterval = setInterval(()=>sfpAutoTick(fetchData,false), 10000); if (!tickerInterval) tickerInterval = setInterval(()=>sfpAutoTick(fetchTickerBar,true), 30000); }
     function stopIntervals() { clearInterval(autoRefreshInterval); clearInterval(tickerInterval); autoRefreshInterval = null; tickerInterval = null; }
 
     async function switchUniverse(type) {
@@ -1701,6 +1715,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     }
 
     async function fetchTickerBar() {
+      if(window.sfpLeaving || document.hidden) return;
       try {
         const res = await fetch(`/api/ticker-bar?universe=${encodeURIComponent(currentUniverse)}&_t=${Date.now()}`, { cache: 'no-store' });
         const json = await res.json();

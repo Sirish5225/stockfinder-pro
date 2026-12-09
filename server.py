@@ -34,7 +34,7 @@ from urllib3.util.retry import Retry
 from flask import Flask, jsonify, request, send_from_directory, render_template_string, redirect, url_for, session, g
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text, event
 from sqlalchemy.exc import OperationalError, InterfaceError
 from sqlalchemy.pool import NullPool
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -54,7 +54,9 @@ basedir = os.path.abspath(os.path.dirname(__file__))
 db_path = os.getenv('DATABASE_PATH', os.path.join(basedir, 'users.db'))
 database_url = os.getenv('DATABASE_URL', '').strip()
 if database_url.startswith('postgres://'):
-    database_url = 'postgresql://' + database_url[len('postgres://'):]
+    database_url = 'postgresql+psycopg://' + database_url[len('postgres://'):]
+elif database_url.startswith('postgresql://'):
+    database_url = 'postgresql+psycopg://' + database_url[len('postgresql://'):]
 if os.getenv('RENDER') and not database_url and not os.getenv('DATABASE_PATH'):
     raise RuntimeError('Configure a persistent DATABASE_URL on Render; ephemeral SQLite loses user accounts and subscriptions')
 app.config['SQLALCHEMY_DATABASE_URI'] = database_url or ('sqlite:///' + db_path)
@@ -63,6 +65,59 @@ if database_url:
     app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True, 'pool_recycle': 300, 'connect_args': {'connect_timeout': 10}}
 
 db = SQLAlchemy(app)
+
+# Diagnostic estimates only: application payloads, not actual network/TLS billing.
+_EGRESS_LOCK = threading.Lock()
+_EGRESS_COUNTS = defaultdict(lambda: [0, 0])
+_EGRESS_LAST = time.monotonic()
+_EGRESS_ENABLED = os.getenv('SFP_EGRESS_LOG', '1') == '1'
+
+def _egress_note(category, size):
+    global _EGRESS_LAST
+    if not _EGRESS_ENABLED: return
+    with _EGRESS_LOCK:
+        totals = _EGRESS_COUNTS[category]
+        totals[0] += 1
+        totals[1] += max(0, int(size))
+        now = time.monotonic()
+        if now - _EGRESS_LAST >= 300:
+            elapsed = round(now-_EGRESS_LAST)
+            snapshot = {k: {'calls':v[0], 'estimated_bytes':v[1]} for k,v in _EGRESS_COUNTS.items()}
+            _EGRESS_COUNTS.clear(); _EGRESS_LAST = now
+            app.logger.warning('SFP_EGRESS window_seconds=%s %s', elapsed, json.dumps(snapshot, separators=(',',':')))
+
+def _egress_sql_value(value):
+    if isinstance(value, str): return len(value.encode('utf-8'))
+    if isinstance(value, (bytes, bytearray, memoryview)): return len(value)
+    if isinstance(value, dict): return sum(_egress_sql_value(v) for v in value.values())
+    if isinstance(value, (list, tuple)): return sum(_egress_sql_value(v) for v in value)
+    return 16
+
+def _egress_sql(conn, cursor, statement, parameters, context, executemany):
+    if not _EGRESS_ENABLED: return
+    try:
+        category = 'db:history' if 'historical_candle_store' in statement.lower() else ('db:zones' if 'zone_result_store' in statement.lower() else 'db:other')
+        _egress_note(category, len(statement.encode('utf-8')) + _egress_sql_value(parameters))
+    except Exception: pass  # diagnostics must not interrupt business queries
+
+if database_url and _EGRESS_ENABLED:
+    with app.app_context():
+        event.listen(db.engine, 'before_cursor_execute', _egress_sql)
+
+class _EgressHTTPAdapter(HTTPAdapter):
+    def send(self, request, **kwargs):
+        if _EGRESS_ENABLED:
+            try:
+                url = urllib.parse.urlsplit(request.url)
+                # Fixed labels only; Telegram URLs can contain bot credentials.
+                host = url.hostname or ''
+                category = 'http:upstox' if host.endswith('upstox.com') else ('http:telegram' if host == 'api.telegram.org' else 'http:other')
+                body = request.body
+                size = len(request.path_url.encode('utf-8')) + sum(len(str(k))+len(str(v))+4 for k,v in request.headers.items())
+                if isinstance(body, (bytes, str)): size += _egress_sql_value(body)
+                _egress_note(category, size)
+            except Exception: pass
+        return super().send(request, **kwargs)
 
 @app.errorhandler(OperationalError)
 @app.errorhandler(InterfaceError)
@@ -541,7 +596,7 @@ with app.app_context():
 
 # Persistent HTTP Session Pool to prevent Windows Socket crashes
 HTTP_SESSION = requests.Session()
-adapter = HTTPAdapter(
+adapter = _EgressHTTPAdapter(
     pool_connections=50,
     pool_maxsize=50,
     max_retries=Retry(total=3, backoff_factor=0.2, status_forcelist=[502, 503, 504])
@@ -2135,27 +2190,58 @@ def fetch_zone_intraday(instrument_key, interval):
     # Five-minute source gives exact 125-minute NSE session buckets.
     unit = 15 if interval == '15minute' else 5
     key = f'{instrument_key}:zone-intraday:{unit}'
-    with CANDLE_CACHE_LOCK:
-        entry = CANDLE_CACHE.get(key)
-        raw = entry['candles'] if entry and time.time()-entry['ts'] < 300 else None
-    if raw is None:
-        today = datetime.now(pytz.timezone('Asia/Kolkata')).date()
-        base = 'https://api.upstox.com/v3/historical-candle/'
-        instrument = urllib.parse.quote(instrument_key, safe='')
-        headers = {'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN}
-        rows = []
-        for url in (f'{base}{instrument}/minutes/{unit}/{today}/{today-timedelta(days=28)}', f'{base}intraday/{instrument}/minutes/{unit}'):
-            try:
-                with HISTORY_API_SLOTS:
-                    response = HTTP_SESSION.get(url, headers=headers, timeout=(5,13))
-                if response.ok: rows.extend(response.json().get('data',{}).get('candles',[]))
-                else: app.logger.warning('Intraday zone history HTTP %s', response.status_code)
-            except (requests.RequestException, ValueError):
-                app.logger.warning('Intraday zone history unavailable')
-        raw = completed_zone_intraday(rows, unit)
-        raw = list({str(c[0]):c for c in raw}.values())
+    with HISTORY_FETCH_LOCKS_GUARD:
+        lock = HISTORY_FETCH_LOCKS.setdefault(key, threading.Lock())
+    with lock:
         with CANDLE_CACHE_LOCK:
-            CANDLE_CACHE[key] = {'candles':raw,'ts':time.time()}
+            entry = CANDLE_CACHE.get(key)
+            raw = entry['candles'] if entry and time.time()-entry['ts'] < entry.get('ttl',300) else None
+        if raw is None:
+            today = datetime.now(_ZONE_IST).date()
+            base = 'https://api.upstox.com/v3/historical-candle/'
+            instrument = urllib.parse.quote(instrument_key, safe='')
+            headers = {'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN}
+            def get_rows(url):
+                try:
+                    with HISTORY_API_SLOTS:
+                        response = HTTP_SESSION.get(url, headers=headers, timeout=(5,13))
+                    if response.ok:
+                        rows = response.json().get('data',{}).get('candles',[])
+                        if isinstance(rows,list): return rows
+                    app.logger.warning('Intraday zone history HTTP %s', response.status_code)
+                except (requests.RequestException, ValueError, TypeError):
+                    app.logger.warning('Intraday zone history unavailable')
+                return None
+            history_key = key+':closed:'+today.isoformat()
+            with CANDLE_CACHE_LOCK:
+                previous = CANDLE_CACHE.get(history_key)
+            history = previous['candles'] if previous else None
+            if history is None:
+                history = get_rows(f'{base}{instrument}/minutes/{unit}/{today-timedelta(days=1)}/{today-timedelta(days=28)}')
+                if history is not None:
+                    with CANDLE_CACHE_LOCK:
+                        # Keep only this session's immutable historical window.
+                        for old_key in list(CANDLE_CACHE):
+                            if old_key.startswith(key+':closed:') and old_key!=history_key:
+                                CANDLE_CACHE.pop(old_key,None)
+                        CANDLE_CACHE[history_key]={'candles':history,'ts':time.time()}
+            live = get_rows(f'{base}intraday/{instrument}/minutes/{unit}')
+            if not live:
+                # Same-session historical fallback, as before; never re-download 28 days just for today.
+                fallback = get_rows(f'{base}{instrument}/minutes/{unit}/{today}/{today}')
+                if fallback is not None: live = fallback
+            if history is None or live is None:
+                # Preserve last successful snapshot on upstream failure; retry soon.
+                old = entry['candles'] if entry else []
+                rows = list(old) + (history or []) + (live or [])
+                ttl = 30
+            else:
+                rows = history + live
+                ttl = 300
+            raw = completed_zone_intraday(rows, unit)
+            raw = list({str(c[0]):c for c in raw}.values())
+            with CANDLE_CACHE_LOCK:
+                CANDLE_CACHE[key] = {'candles':raw,'ts':time.time(),'ttl':ttl}
     if unit == 15: return sorted(raw,key=lambda c:str(c[0]))
     buckets = {}
     for c in raw:
@@ -2183,7 +2269,7 @@ def fetch_historical_candles(instrument_key, interval):
             entry = CANDLE_CACHE.get(key)
             now = time.time()
             if entry and now < entry.get('retry_after',0): return entry['candles']
-            return entry['candles'] if entry and now-entry['ts'] < HISTORY_CACHE_SECONDS and (api_interval not in _ZONE_LONG_TFS or _zone_snapshot_fresh(api_interval,entry['ts'],now)) else None
+            return entry['candles'] if entry and (_zone_snapshot_fresh(api_interval,entry['ts'],now) if api_interval in _ZONE_LONG_TFS else now-entry['ts'] < HISTORY_CACHE_SECONDS) else None
     cached = memory_get(derived_key)
     if cached is not None:
         return cached
@@ -2194,7 +2280,7 @@ def fetch_historical_candles(instrument_key, interval):
         refresh_failed = False
         if raw is None:
             stored, updated_at = _read_stored_candles(raw_key)
-            fresh = stored is not None and updated_at is not None and time.time()-_zone_epoch(updated_at) < HISTORY_CACHE_SECONDS and (api_interval not in _ZONE_LONG_TFS or _zone_snapshot_fresh(api_interval,_zone_epoch(updated_at)))
+            fresh = bool(stored) and updated_at is not None and (_zone_snapshot_fresh(api_interval,_zone_epoch(updated_at)) if api_interval in _ZONE_LONG_TFS else time.time()-_zone_epoch(updated_at) < HISTORY_CACHE_SECONDS)
             if fresh:
                 raw = stored
             else:
@@ -3456,7 +3542,9 @@ def database_status(url, backup=False):
     engine = None
     try:
         if url.startswith('postgres://'):
-            url = 'postgresql://' + url[len('postgres://'):]
+            url = 'postgresql+psycopg://' + url[len('postgres://'):]
+        elif url.startswith('postgresql://'):
+            url = 'postgresql+psycopg://' + url[len('postgresql://'):]
         engine = create_engine(url, poolclass=NullPool, connect_args={'connect_timeout': 5})
         with engine.connect() as conn:
             conn.execute(text('SELECT 1'))

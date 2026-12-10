@@ -1537,7 +1537,7 @@ def has_strong_exit_confirmation(candles, legout_idx, bias):
 
 
 def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct=None, *, apply_cmp_filter=True):
-    """RBR/DBR/RBD/DBD: 1-2 compact bases; >=70% impulse bodies; leg-out > leg-in."""
+    """Detect compact 1-2 base zones with one or two confirmed departure candles."""
     zones = []
     if not candles or len(candles) < 2 or current_ltp <= 0:
         return zones
@@ -1627,7 +1627,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         v = m[j]
         # A compact base is a small-bodied candle; 40% of the incoming
         # impulse accommodates small bases without accepting broad candles.
-        return bool(v and v['ratio'] <= 0.30 and v['body'] <= 0.40*leg_body)
+        return bool(v and v['ratio'] <= 0.40 and v['body'] <= 0.40*leg_body)
 
     # Iterate each leg-in once, count the FULL contiguous base sequence.
     for legin_idx in range(len(candles)-2):
@@ -1643,15 +1643,40 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         num_bases = legout_idx-first_base
         if num_bases not in (1, 2) or legout_idx >= len(candles):
             continue
+        first_exit_idx = legout_idx
         legout = m[legout_idx]
-        if not legout or round(100 * legout['ratio']) < 70:
+        if not legout or not legout['body']:
             continue
-        if legout['body'] <= legin['body']:
-            continue
-        base = m[first_base:legout_idx]
+        base = m[first_base:first_exit_idx]
         base_high = max(c['h'] for c in base)
         base_low = min(c['l'] for c in base)
-        # Reject wide, scattered consolidation even if individual candles are dojis.
+        up = legout['c'] > legout['o']
+        proximal_edge = (max(max(c['o'], c['c']) for c in base) if up
+                         else min(min(c['o'], c['c']) for c in base))
+        # A second directional impulse can complete a valid departure even
+        # when the first candle alone is smaller than the incoming impulse.
+        exit_count = 1
+        next_idx = first_exit_idx + 1
+        if next_idx < len(m) and m[next_idx]:
+            second = m[next_idx]
+            same_direction = (second['c'] > second['o']) if up else (second['c'] < second['o'])
+            first_break = legout['c'] > base_high if up else legout['c'] < base_low
+            second_break = second['c'] > legout['h'] if up else second['c'] < legout['l']
+            no_retest = second['l'] > proximal_edge if up else second['h'] < proximal_edge
+            # No intervening base, opposite candle, or retest is absorbed into the exit.
+            merged_body = abs(second['c'] - legout['o'])
+            merged_span = max(legout['h'], second['h']) - min(legout['l'], second['l'])
+            if (same_direction and first_break and second_break and no_retest
+                    and legout['ratio'] >= 0.60 and round(100*second['ratio']) >= 70
+                    and merged_span > 0 and merged_body/merged_span >= 0.70
+                    and merged_body > legin['body']):
+                legout = dict(o=legout['o'], c=second['c'], h=max(legout['h'],second['h']),
+                              l=min(legout['l'],second['l']), body=merged_body,
+                              ratio=merged_body/merged_span)
+                legout_idx = next_idx
+                exit_count = 2
+        if round(100 * legout['ratio']) < 70 or legout['body'] <= legin['body']:
+            continue
         if base_high-base_low > max(legin['body'], legout['body']):
             continue
 
@@ -1676,7 +1701,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         risk = abs(proximal-distal)
         if risk <= 0:
             continue
-        distance_pct = round(abs(current_ltp-proximal)/current_ltp*100, 2)
+        distance_pct = round(max(min(proximal,distal)-current_ltp, current_ltp-max(proximal,distal), 0)/current_ltp*100, 2)
         # CMP proximity belongs in the UI; never erase historical zones here.
         # The optional max_dist_pct parameter is retained for API compatibility.
 
@@ -1718,7 +1743,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             'status': status, 'testCount': test_count, 'distancePct': distance_pct,
             'multiplier': round(legout['body']/max(legin['body'], 0.01), 2),
             'strongZone': True,  # Both impulses passed >=70% and leg-out > leg-in
-            'followupConfirmed': has_strong_exit_confirmation(candles, legout_idx, bias),
+            'followupConfirmed': exit_count == 2, 'exitCandles': exit_count,
             'tvUrl': f'https://www.tradingview.com/chart/?symbol=NSE:{symbol}',
             'brokerUrl': f'https://groww.in/stocks/{symbol.lower()}',
             'timeframe': tf.upper(), 'baseCandles': num_bases,
@@ -1731,6 +1756,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
     # departure without a strong preceding leg-in. Do not impose the strict
     # 70% leg-in body rule on these BASED structures. Keep 1-2 bases only.
     # This is a separate conservative candidate path, not a hardcoded stock fix.
+    primary_origins = {(z['bias'], z['zoneCandleDate'], z['proximal'], z['distal']) for z in zones}
     for exit_idx in range(2, len(m)):
         out = m[exit_idx]
         if not out or round(100 * out['ratio']) < 70:
@@ -1749,7 +1775,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             if not incoming or round(100 * incoming['ratio']) < 70 or out['body'] <= incoming['body'] or any(v is None for v in base):
                 continue
             # All base candles must be compact relative to the departing body.
-            if any(v['ratio'] > 0.30 or v['body'] > 0.40 * incoming['body'] for v in base):
+            if any(v['ratio'] > 0.40 or v['body'] > 0.40 * incoming['body'] for v in base):
                 continue
             base_high = max(v['h'] for v in base)
             base_low = min(v['l'] for v in base)
@@ -1768,6 +1794,8 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                 proximal = min(min(v['o'], v['c']) for v in base)
                 distal = base_high
                 pattern = 'Rally-Base-Drop' if incoming['c'] >= incoming['o'] else 'Drop-Base-Drop'
+            if (direction, str(candles[start][0]), round(proximal,2), round(distal,2)) in primary_origins:
+                continue
             risk = abs(proximal - distal)
             if risk <= 0:
                 continue
@@ -1806,7 +1834,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                 'distancePct': round(abs(current_ltp-proximal)/current_ltp*100, 2),
                 'multiplier': round(out['body']/max(incoming['body'], 0.01), 2),
                 'strongZone': True,
-                'followupConfirmed': has_strong_exit_confirmation(candles, exit_idx, direction),
+                'followupConfirmed': False, 'exitCandles': 1,
                 'tvUrl': f'https://www.tradingview.com/chart/?symbol=NSE:{symbol}',
                 'brokerUrl': f'https://groww.in/stocks/{symbol.lower()}',
                 'timeframe': tf.upper(), 'baseCandles': count,
@@ -1848,7 +1876,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         risk = abs(proximal - distal)
         if risk <= 0:
             continue
-        distance_pct = round(abs(current_ltp - proximal) / current_ltp * 100, 2)
+        distance_pct = round(max(min(proximal,distal)-current_ltp, current_ltp-max(proximal,distal), 0)/current_ltp*100, 2)
         # CMP proximity belongs in the UI; never erase historical zones here.
         # The optional max_dist_pct parameter is retained for API compatibility.
         test_count, violated, inside_previous = 0, False, False
@@ -1930,7 +1958,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         risk = abs(proximal - distal)
         if risk <= 0:
             continue
-        distance_pct = round(abs(current_ltp - proximal) / current_ltp * 100, 2)
+        distance_pct = round(max(min(proximal,distal)-current_ltp, current_ltp-max(proximal,distal), 0)/current_ltp*100, 2)
         # CMP proximity belongs in the UI; never erase historical zones here.
         # The optional max_dist_pct parameter is retained for API compatibility.
         test_count, violated, inside_previous = 0, False, False
@@ -3908,7 +3936,7 @@ def get_smart_orb():
     except Exception:
         return jsonify({"status": "success", "data": []})
 
-ZONE_ALGORITHM_VERSION = 'v28_cmp_independent_candidates'
+ZONE_ALGORITHM_VERSION = 'v29_multi_exit_near_cmp'
 
 def _zone_store_key(univ_key, tf):
     suffix = ''
@@ -4104,7 +4132,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             "strongZone": z.get("strongZone", False),
             "status": z["status"], "testCount": z.get("testCount", 0), "distancePct": z.get("distancePct"), "multiplier": z.get("multiplier", 1.0),
             "tvUrl": ({"NIFTY 50":"https://www.tradingview.com/chart/?symbol=NSE:NIFTY", "NIFTY BANK":"https://www.tradingview.com/chart/?symbol=NSE:BANKNIFTY", "SENSEX":"https://www.tradingview.com/chart/?symbol=BSE:SENSEX"}.get(item["symbol"], z["tvUrl"])), "brokerUrl": z["brokerUrl"], "timeframe": z["timeframe"],
-            "baseCandles": z.get("baseCandles"),
+            "baseCandles": z.get("baseCandles"), "exitCandles": z.get("exitCandles", 1),
             "zoneCandleDate": z.get("zoneCandleDate"), "zoneCandleOpen": z.get("zoneCandleOpen"),
             "zoneCandleHigh": z.get("zoneCandleHigh"), "zoneCandleLow": z.get("zoneCandleLow"),
             "zoneCandleClose": z.get("zoneCandleClose"),
@@ -4137,6 +4165,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
                     job = ZONE_JOBS.get(key)
                     if job:
                         job['completed'] += 1
+                        job['missing'] = missing_history
                         if job['completed'] == 1 or job['completed'] % 25 == 0:
                             app.logger.warning('Zone scan %s: %s/%s completed; missing=%s; elapsed=%.1fs', key, job['completed'], job['total'], missing_history, time.time()-started)
                         if found:
@@ -4238,6 +4267,36 @@ def sector_zone_context():
                 out[sector][tf]=old[1]
     return jsonify(out)
 
+def _zone_response_rows(rows, univ_key):
+    quotes = QUOTE_CACHE.get(univ_key, {})
+    stamp = float(quotes.get('last_updated') or 0)
+    fresh = time.time()-stamp < 90
+    prices = {r.get('symbol'): r.get('ltp') for r in quotes.get('data', [])} if fresh else {}
+    output = []
+    for z in rows:
+        if int(z.get('testCount', 0) or 0) > 1:
+            continue
+        item = dict(z)
+        try:
+            live = float(prices.get(z.get('symbol')) or 0)
+            cmp = live if math.isfinite(live) and live > 0 else float(z.get('ltp') or 0)
+            p, d = float(z['proximal']), float(z['distal'])
+            if math.isfinite(cmp) and cmp > 0:
+                item['ltp'] = cmp
+                item['distancePct'] = round(max(min(p,d)-cmp, cmp-max(p,d), 0)/cmp*100, 2)
+                if live > 0 and math.isfinite(live):
+                    item['zonePriceSource'] = 'live_quote_cache'
+                    item['quoteTimestamp'] = stamp
+                else:
+                    item['zonePriceSource'] = 'last_known_price'
+                item['inZone'] = min(p,d) <= cmp <= max(p,d)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            pass
+        output.append(item)
+    output.sort(key=lambda z: (z.get('distancePct') if isinstance(z.get('distancePct'), (int,float)) else float('inf'), z.get('symbol','')))
+    return output
+
+
 @app.route('/api/zone-screener', methods=['GET'])
 def zone_screener():
     tf = request.args.get('tf', 'day').lower()
@@ -4275,7 +4334,7 @@ def zone_screener():
             refreshing = bool(job and not job.get('done'))
             completed = job['completed'] if refreshing else len(target_universe)
             error = job.get('error') if job and job.get('done') and stale else None
-        return jsonify(status='success', data=[z for z in cached if int(z.get('testCount',0) or 0)<=1],
+        return jsonify(status='success', data=_zone_response_rows(cached, univ_key),
                        done=not refreshing, completed=completed, total=len(target_universe), source='memory',
                        stale=stale or refreshing, refreshing=refreshing, message=error, missing=missing,
                        updatedAt=datetime.fromtimestamp(time.time()-age, timezone.utc).isoformat() if age < 1e9 else None)
@@ -4285,7 +4344,7 @@ def zone_screener():
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
         if job:
-            return jsonify(status='success', data=[z for z in job['data'] if int(z.get('testCount', 0) or 0) <= 1], done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), missing=job.get('missing',0), source='scan')
+            return jsonify(status='success', data=_zone_response_rows(job['data'], univ_key), done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), missing=job.get('missing',0), source='scan')
     return jsonify(status='error', data=[], done=True, message='Scan could not start'), 503
 
 @app.route('/api/zone-debug', methods=['GET'])
@@ -4359,7 +4418,7 @@ def zone_debug():
                 if round(legin['bodyPct']) < 70: reasons.append('LEG_IN_BODY_BELOW_70')
                 if round(legout['bodyPct']) < 70: reasons.append('LEG_OUT_BODY_BELOW_70')
                 if legout['body'] <= legin['body']: reasons.append('LEG_OUT_NOT_LARGER')
-                if any(x['bodyPct'] > 30 or x['body'] > 0.40*legin['body'] for x in bases):
+                if any(x['bodyPct'] > 40 or x['body'] > 0.40*legin['body'] for x in bases):
                     reasons.append('BASE_NOT_COMPACT')
                 if legout['close'] <= max(x['high'] for x in bases): reasons.append('NO_BASE_BREAKOUT_CLOSE')
                 if max(x['high'] for x in bases)-dist > max(legin['body'],legout['body']):
@@ -4388,7 +4447,7 @@ def zone_debug():
                    candleCount=len(ordered),firstCandle=str(ordered[0][0]),
                    lastCandle=str(ordered[-1][0]),confirmedZones=zones,
                    recentCandles=ordered[-26:],historicalCandidates=candidates[-100:],rejectionTrace=rejection_trace,
-                   note='Candidates are not confirmed zones. No levels are hardcoded.')
+                   note='Single-exit diagnostic candidates are not confirmed zones. Two-exit patterns are in confirmedZones. No levels are hardcoded.')
 
 def _zone_v19_audit(candles, tf, expected_proximal=None, expected_distal=None):
     """Read-only formation audit; references rank results but NEVER affect detection."""
@@ -4420,9 +4479,9 @@ def _zone_v19_audit(candles, tf, expected_proximal=None, expected_distal=None):
             if round(incoming['bodyPct']) < 70: reasons.append('LEG_IN_BODY_BELOW_70')
             if round(outgoing['bodyPct']) < 70: reasons.append('LEG_OUT_BODY_BELOW_70')
             if outgoing['body']<=incoming['body']: reasons.append('LEG_OUT_NOT_LARGER')
-            if any(b['bodyPct']>30 or b['body']>0.4*incoming['body'] for b in bases): reasons.append('BASE_NOT_COMPACT')
-            if i>0 and rows[i]['bodyPct']<=30 and rows[i-1]['bodyPct']<=30: reasons.append('POSSIBLE_EXTENDED_BASE_BEFORE_LEGIN')
-            if n==2 and i+3<len(rows) and rows[i+1]['bodyPct']<=30 and rows[i+2]['bodyPct']<=30 and rows[i+3]['bodyPct']<=30: reasons.append('MORE_THAN_TWO_BASES')
+            if any(b['bodyPct']>40 or b['body']>0.4*incoming['body'] for b in bases): reasons.append('BASE_NOT_COMPACT')
+            if i>0 and rows[i]['bodyPct']<=40 and rows[i-1]['bodyPct']<=40: reasons.append('POSSIBLE_EXTENDED_BASE_BEFORE_LEGIN')
+            if n==2 and i+3<len(rows) and rows[i+1]['bodyPct']<=40 and rows[i+2]['bodyPct']<=40 and rows[i+3]['bodyPct']<=40: reasons.append('MORE_THAN_TWO_BASES')
             base_high=max(b['high'] for b in bases)
             if outgoing['close']<=base_high: reasons.append('NO_BASE_BREAKOUT_CLOSE')
             if base_high-distal>max(incoming['body'],outgoing['body']): reasons.append('BASE_RANGE_TOO_WIDE')
@@ -4444,7 +4503,7 @@ def _zone_v19_audit(candles, tf, expected_proximal=None, expected_distal=None):
     else:
         findings.sort(key=lambda x: x['legOut']['date'], reverse=True)
     return dict(completedCandles=len(rows),nearestCandidates=findings[:12],
-                note='Audit only; reasons describe candidate constraints, not proof of a valid zone. Reference prices only sort audit output.')
+                note='Single-exit audit only; reasons describe candidate constraints, not proof of a valid zone. Reference prices only sort audit output.')
 
 @app.route('/api/zone-regression', methods=['GET'])
 def zone_regression():
@@ -5888,6 +5947,7 @@ def _ms_select(candidates, previous):
 def _ms_worker(now, previous):
     global MS_ROTATE
     try:
+        with MS_LOCK: MS_STATE.update(progressMessage='Fetching F&O quotes',scanCompleted=0,scanTotal=0)
         quotes=fetch_live_upstox_quotes('FO')
         if not isinstance(quotes,list) or not quotes: raise RuntimeError('Quote feed unavailable')
         _, universe=get_active_universe_list('FO')
@@ -5912,15 +5972,18 @@ def _ms_worker(now, previous):
         chosen.update((rotating+rotating)[start:start+8]); MS_ROTATE=(start+8)%len(rotating)
         candidates=[]; checked=0; errors=0
         diagnostics={}
+        with MS_LOCK: MS_STATE.update(progressMessage='Checking completed 5m and 15m candles',scanCompleted=0,scanTotal=len(chosen),universeCount=len(mapping),quoteCount=len(quotes))
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             jobs={pool.submit(_ms_stock,mapping[s],qmap[s],market,sectors.get(qmap[s]['sector']),now):s for s in chosen if s in mapping}
             for job in concurrent.futures.as_completed(jobs):
                 checked+=1; symbol=jobs[job]
+                with MS_LOCK: MS_STATE['scanCompleted']=checked
                 try:
                     row,reason=job.result(); diagnostics[symbol]=reason
                     if row: candidates.append(row)
-                except Exception:
+                except Exception as exc:
                     errors+=1; diagnostics[symbol]='Candle processing error'
+                    app.logger.warning('Momentum candle processing failed for %s: %s',symbol,type(exc).__name__)
         old={r['symbol']:r for r in previous}; warnings=[]
         # A previous structural boundary must not silently move against a shortlisted stock.
         invalidated=set()
@@ -5951,7 +6014,9 @@ def _ms_worker(now, previous):
             warnings.append({'symbol':r['symbol'],'reason':reason})
         with MS_LOCK: MS_STATE.update(rows=selected,qualifiedRows=sorted(candidates,key=lambda r:(r['direction'],-r['score'],r['symbol'])),warnings=warnings,checked=checked,updated=time.time(),diagnostics=diagnostics,universeCount=len(mapping),quoteCount=len(quotes),message=('Observational shortlist' if selected else 'No confirmed stocks in this scan — see diagnostics') + (f' · {errors} candidate errors' if errors else ''))
     except Exception as exc:
-        with MS_LOCK: MS_STATE.update(rows=[],qualifiedRows=[],warnings=[],updated=time.time(),message='Market data unavailable; shortlist withheld',checked=0,diagnostics={},universeCount=0,quoteCount=0)
+        reason=str(exc) if isinstance(exc,RuntimeError) and str(exc) in ('Quote feed unavailable','Incomplete quote feed') else type(exc).__name__
+        app.logger.warning('Momentum scan failed: %s',reason)
+        with MS_LOCK: MS_STATE.update(rows=[],qualifiedRows=[],warnings=[],updated=time.time(),message='Market data unavailable — '+reason+'; shortlist withheld',checked=0,diagnostics={},universeCount=0,quoteCount=0)
     finally:
         with MS_LOCK: MS_STATE['busy']=False
 
@@ -5964,11 +6029,13 @@ def momentum_stability():
         if now.weekday()>=5 or not 600<=clock<930:
             return jsonify(status='success',rows=[],qualifiedRows=[],warnings=[],checked=0,message='Scanner active 10:00–15:30 IST on trading weekdays',busy=False)
         if not MS_STATE['busy'] and time.time()-MS_STATE['started']>=60:
-            MS_STATE.update(busy=True,started=time.time())
+            MS_STATE.update(busy=True,started=time.time(),scanCompleted=0,scanTotal=0,progressMessage='Starting momentum scan')
             threading.Thread(target=_ms_worker,args=(now,list(MS_STATE['rows'])),daemon=True).start()
         payload=dict(MS_STATE)
         if not payload['updated'] or time.time()-payload['updated']>120:
-            payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={},message='Refreshing / awaiting verified candle data')
+            payload.update(rows=[],qualifiedRows=[],warnings=[],diagnostics={})
+            if payload['busy']: payload['message']='Refreshing / awaiting verified candle data'
+            elif not payload['updated']: payload['message']='Waiting for verified candle data'
         return jsonify(status='success',**payload)
 
 # Support assistant: local help is always available; external model is opt-in.

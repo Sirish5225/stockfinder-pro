@@ -1102,7 +1102,7 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
         </div>
         <div class="sfp-workspace" id="sfp-pane-movers" hidden>
           <div class="sfp-page-head"><div><span class="sfp-page-kicker">MARKET / MOVERS</span><h2>Market Movers</h2><p>Rising and falling stocks, separated from the live screener</p></div></div>
-        <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><button class="filter-btn" id="mini-toggle" onclick="miniToggle()">Mini charts</button><select class="filter-btn" id="mini-tf" onchange="miniReset()"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option></select><span id="mini-status" style="font-size:11px;color:var(--muted)"></span></div><section id="mini-grid" hidden></section><section id="mini-tables" class="sfpm-dual-grid" aria-label="Market Movers">
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><button class="filter-btn" id="mini-toggle" onclick="miniToggle()">Mini charts</button><select class="filter-btn" id="mini-tf" onchange="miniReset()"><option value="1">1 minute</option><option value="5" selected>5 minutes</option><option value="15">15 minutes</option></select><span id="mini-status" style="font-size:11px;color:var(--muted)"></span></div><section id="mini-grid" hidden></section><section id="mini-tables" class="sfpm-dual-grid" aria-label="Market Movers">
           <div class="sfpm-side sfpm-up"><div class="sfpm-side-head"><strong>↗ Top 20 Rising Stocks</strong><span id="sfpm-up-count">—</span></div>
             <table class="sfpm-dual-table"><thead><tr><th>Stock / Sector</th><th>LTP</th><th>Volume</th><th>Change</th></tr></thead><tbody id="sfpm-up-rows"><tr><td colspan="4" class="sfpm-empty">Waiting for market feed…</td></tr></tbody></table></div>
           <div class="sfpm-side sfpm-down"><div class="sfpm-side-head"><strong>↘ Top 20 Falling Stocks</strong><span id="sfpm-down-count">—</span></div>
@@ -1144,7 +1144,7 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
           @media(max-width:600px){#ms-panel .ms-stat{padding:8px}#ms-panel .ms-stat b{font-size:1.2rem}#ms-panel th,#ms-panel td{padding:8px 4px;font-size:.7rem}#ms-panel .badge{font-size:.62rem;padding:3px 5px}#ms-panel .ms-stat small{font-size:.65rem}}
         </style>
         <div id="ms-panel" style="display:none;margin:12px 0;">
-          <div class="panel" style="padding:14px;margin-bottom:12px;"><h3>Momentum Stability · F&amp;O</h3><p id="ms-status" style="color:var(--muted);font-size:.8rem;">Loading verified candles…</p><div class="ms-summary"><div class="ms-stat"><b id="ms-strong-count" class="val-up">—</b><small>Strong · priority</small></div><div class="ms-stat"><b id="ms-watch-count" style="color:var(--primary)">—</b><small>Watch · qualified</small></div><div class="ms-stat"><b id="ms-reject-count" class="val-down">—</b><small>Not qualified</small></div></div><p id="ms-coverage" style="font-size:.75rem;color:var(--muted)"></p><p style="font-size:.72rem;color:var(--muted);margin-top:6px">Strong means shortlist, not an entry signal. Scores are rule-based, not success probabilities. Counts reflect the latest completed scan and search filter.</p></div>
+          <div class="panel" style="padding:14px;margin-bottom:12px;"><h3>Momentum Stability · F&amp;O</h3><p id="ms-status" style="color:var(--muted);font-size:.8rem;" role="status">Connecting to momentum scanner…</p><button type="button" class="filter-btn" onclick="msPoll(true)" style="margin-bottom:8px">↻ Refresh scan status</button><div class="ms-summary"><div class="ms-stat"><b id="ms-strong-count" class="val-up">—</b><small>Strong · priority</small></div><div class="ms-stat"><b id="ms-watch-count" style="color:var(--primary)">—</b><small>Watch · qualified</small></div><div class="ms-stat"><b id="ms-reject-count" class="val-down">—</b><small>Not qualified</small></div></div><p id="ms-coverage" style="font-size:.75rem;color:var(--muted)"></p><p style="font-size:.72rem;color:var(--muted);margin-top:6px">Strong means shortlist, not an entry signal. Scores are rule-based, not success probabilities. Counts reflect the latest completed scan and search filter.</p></div>
           <div class="panel" style="padding:12px;margin-bottom:12px;"><h3 class="val-up">Strong · Bullish</h3><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-bullish"></tbody></table></div>
           <div class="panel" style="padding:12px;margin-bottom:12px;"><h3 class="val-down">Strong · Bearish</h3><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-bearish"></tbody></table></div>
           <details class="panel" id="ms-watch-panel" style="padding:12px;margin-bottom:12px;" open><summary style="color:var(--primary)">Watchlist · Other qualified stocks</summary><p style="font-size:.75rem;color:var(--muted);margin:8px 0">Passed the same trend rules, outside priority shortlist.</p><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-watch"></tbody></table></details>
@@ -1259,27 +1259,10 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
                 <option value="SUPPLY">Supply Only</option>
               </select>
               <select id="zones-pattern-filter" aria-label="Zone pattern" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
-<option value="all">All Patterns</option>
-<option value="Drop-Base-Rally">Drop Base Rally (DBR)</option>
-<option value="Drop-Base-Rally-Rally">Drop Base Rally Rally (DBRR)</option>
-<option value="Drop-Base-Base-Rally">Drop Base Base Rally (DBBR)</option>
-<option value="Drop-Base-Base-Rally-Rally">Drop Base Base Rally Rally (DBBRR)</option>
-<option value="Rally-Base-Rally">Rally Base Rally (RBR)</option>
-<option value="Rally-Base-Rally-Rally">Rally Base Rally Rally (RBRR)</option>
-<option value="Rally-Base-Base-Rally">Rally Base Base Rally (RBBR)</option>
-<option value="Rally-Base-Base-Rally-Rally">Rally Base Base Rally Rally (RBBRR)</option>
-<option value="Drop-Base-Drop">Drop Base Drop (DBD)</option>
-<option value="Drop-Base-Drop-Drop">Drop Base Drop Drop (DBDD)</option>
-<option value="Drop-Base-Base-Drop">Drop Base Base Drop (DBBD)</option>
-<option value="Drop-Base-Base-Drop-Drop">Drop Base Base Drop Drop (DBBDD)</option>
-<option value="Rally-Base-Drop">Rally Base Drop (RBD)</option>
-<option value="Rally-Base-Drop-Drop">Rally Base Drop Drop (RBDD)</option>
-<option value="Rally-Base-Base-Drop">Rally Base Base Drop (RBBD)</option>
-<option value="Rally-Base-Base-Drop-Drop">Rally Base Base Drop Drop (RBBDD)</option>
-<option value="Strong Drop Origin">Strong Drop Origin</option>
-<option value="Drop-Rally">Drop Rally (DR)</option>
-<option value="Rally-Drop">Rally Drop (RD)</option>
-</select>
+                <option value="all">All Patterns</option>
+                <option value="reversal">Rally Drop / Drop Rally (RD / DR)</option>
+                <option value="base">Base Patterns (RBR / DBR / RBD / DBD)</option>
+              </select>
               <select id="zones-status-filter" aria-label="Fresh or Tested zones" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
                 <option value="all">All Statuses</option>
                 <option value="fresh">Fresh Zones</option>
@@ -1651,6 +1634,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         document.querySelectorAll('#view-scr .sfp-workspace').forEach(p => {
           p.hidden = p.id !== 'sfp-pane-' + tab;
         });
+        if(tab==='stocks' && currentFilter==='MOMENTUM_STABILITY'){msRender();msPoll(true);}
       } else if (tab === 'pullback') {
         switchTab('pullback'); ioLoad();
       } else {
@@ -1848,17 +1832,23 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
 
     let msPayload=null, msLast=0, msBusy=false, msQuoteAt=0;
     const msEsc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    async function msPoll(){
+    let msRequestError='';
+    async function msPoll(force=false){
       if(window.sfpLeaving || document.hidden || msBusy || currentFilter!=='MOMENTUM_STABILITY' || currentTab!=='scr' || document.getElementById('sfp-pane-stocks').hidden) return;
-      if(Date.now()-msLast<10000)return;
-      msBusy=true;msLast=Date.now();
+      if(!force && Date.now()-msLast<9000)return;
+      msBusy=true;msLast=Date.now();msRequestError='';
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),15000);
       try{
-        const res=await fetch('/api/momentum-stability',{cache:'no-store'});
-        if(!res.ok) throw Error('Feed unavailable');
-        msPayload=await res.json();
-      }catch(e){msPayload={rows:[],warnings:[],message:'Data unavailable — shortlist withheld'};}
-      finally{msBusy=false;if(currentFilter==='MOMENTUM_STABILITY')msRender();}
+        if(!msPayload) document.getElementById('ms-status').textContent='Connecting to momentum scanner…';
+        const res=await fetch('/api/momentum-stability',{cache:'no-store',signal:controller.signal,headers:{Accept:'application/json'}});
+        const data=await res.json().catch(()=>null);
+        if(!res.ok||!data||data.status!=='success') throw Error(data?.message||`Scanner HTTP ${res.status}`);
+        msPayload=data;
+      }catch(e){msRequestError=e.name==='AbortError'?'Scanner request timed out — retrying automatically':String(e.message||'Scanner connection failed')+' — retrying';}
+      finally{clearTimeout(timeout);msBusy=false;if(currentFilter==='MOMENTUM_STABILITY')msRender();}
     }
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)msPoll(true);});
     const msExpanded=new Set();
     function msToggle(sym){if(msExpanded.has(sym))msExpanded.delete(sym);else msExpanded.add(sym);msRender();}
     function msSimpleReason(reason){
@@ -1894,8 +1884,8 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       const hasScan=!stale&&!!p.updated&&Number(p.checked)>0;
       const setCount=(id,n)=>document.getElementById(id).textContent=hasScan?n:'—';
       setCount('ms-strong-count',strong.length);setCount('ms-watch-count',watch.length);setCount('ms-reject-count',rejected.length);
-      document.getElementById('ms-status').textContent=(stale?'Data stale — results hidden':p.message||'Loading verified candles…')+(p.busy?' · Refreshing…':'')+(p.updated&&!stale?' · '+new Date(p.updated*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):'');
-      document.getElementById('ms-coverage').textContent=hasScan?`${p.quoteCount||0}/${p.universeCount||0} F&O quotes · ${p.checked} stocks candle-checked in this cycle. Remaining stocks may await rotation.`+(search?` · Search: ${search}`:''):'Waiting for a completed scan.';
+      document.getElementById('ms-status').textContent=msRequestError||(p.busy?(p.progressMessage||'Scanning verified candles…')+(p.scanTotal?` · ${p.scanCompleted||0}/${p.scanTotal} candidates`:''):(stale?'Data stale — results hidden':p.message||'Connecting to momentum scanner…'))+(p.updated&&!stale?' · '+new Date(p.updated*1000).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):'');
+      document.getElementById('ms-coverage').textContent=hasScan?`${p.quoteCount||0}/${p.universeCount||0} F&O quotes · ${p.checked} stocks candle-checked in this cycle. Remaining stocks may await rotation.`+(search?` · Search: ${search}`:''):(p.busy?`${p.scanCompleted||0}/${p.scanTotal||'?'} candidates checked · waiting for verified scan results.`:'Waiting for a completed scan.');
       document.getElementById('ms-diagnostics').innerHTML=rejected.length?rejected.map(([sym,why])=>`<div class="ms-reject"><strong>${msEsc(sym)}</strong><span class="val-down">${msEsc(msSimpleReason(why))}</span><small style="width:100%;color:var(--muted)">${msEsc(why)}</small></div>`).join(''):(search&&!visible.length?'No matching stock checked in this cycle, or outside F&O.':hasScan?'No matching rejected stocks.':'Awaiting scan diagnostics.');
       const fmt=(v,n=2)=>v==null||!Number.isFinite(Number(v))?'—':Number(v).toFixed(n);
       const renderRow=r=>{
@@ -2321,7 +2311,10 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         ...(now-zoneIndexQuoteAt < 90 ? indexPrices : []),
         ...(now-msQuoteAt < 90 ? marketStocks.map(s => [s.symbol, Number(s.ltp)]) : [])
       ]);
-      const priceFor = z => Number(livePrices.get(z.symbol));
+      const positivePrice = v => Number.isFinite(Number(v)) && Number(v)>0;
+      const priceFor = z => positivePrice(livePrices.get(z.symbol)) ? Number(livePrices.get(z.symbol)) : (positivePrice(z.ltp) ? Number(z.ltp) : NaN);
+      const quoteIsRecent = z => positivePrice(livePrices.get(z.symbol)) || (positivePrice(z.ltp) && z.zonePriceSource==='live_quote_cache' && now-Number(z.quoteTimestamp)<90);
+      const priceLabel = z => quoteIsRecent(z) ? '' : ' · last known price';
       const validBand = z => {
         const p=Number(z.proximal), d=Number(z.distal);
         return Number.isFinite(p) && Number.isFinite(d) && p>0 && d>0 && ((z.bias==='DEMAND' && p>d) || (z.bias==='SUPPLY' && d>p));
@@ -2340,7 +2333,11 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       if (biasFilter !== 'ALL') filteredZones = filteredZones.filter(z => z.bias === biasFilter);
 
       const patternFilter = document.getElementById('zones-pattern-filter').value;
-      if (patternFilter !== 'all') filteredZones = filteredZones.filter(z => z.pattern === patternFilter || z.continuationPattern === patternFilter);
+      if (patternFilter === 'reversal') {
+        filteredZones = filteredZones.filter(z => ['Rally-Drop', 'Drop-Rally'].includes(z.pattern));
+      } else if (patternFilter === 'base') {
+        filteredZones = filteredZones.filter(z => [z.pattern, z.continuationPattern].some(p => String(p || '').includes('-Base-')));
+      }
 
       const statusFilter = document.getElementById('zones-status-filter').value;
       if (statusFilter !== 'all') {
@@ -2360,9 +2357,9 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         const cmp = priceFor(z), proximal = Number(z.proximal), distal = Number(z.distal);
         if (!(cmp > 0) || !(proximal > 0) || !(distal > 0)) return Infinity;
         if (!validBand(z) || !validSide(z)) return Infinity;
-        return Math.abs(cmp-proximal)/cmp*100;
+        return Math.max(Math.min(proximal,distal)-cmp, cmp-Math.max(proximal,distal),0)/cmp*100;
       }
-      // Near modes require a recent quote and a valid price side; All includes unpriced candidates with an explicit label.
+      // Near modes use recent quotes when available, otherwise explicitly labelled last-known estimates.
       if (distanceSetting !== 'all') filteredZones = filteredZones.filter(z => Number.isFinite(cmpDistance(z)));
       filteredZones.sort((a, b) => cmpDistance(a) - cmpDistance(b) || a.symbol.localeCompare(b.symbol));
       if (distanceSetting === 'nearest') {
@@ -2391,10 +2388,10 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           <td>${sfpStar(z.symbol)}<button type="button" class="stock-link" style="background:none;border:0;font-weight:700;cursor:pointer" onclick="openZoneChart(${rawZonesData.indexOf(z)})">${z.symbol}</button>${sfpNewsBadge(z.symbol)}<div style="font-size:0.65rem; color:var(--muted);">${z.sector || ''}</div>${sectorContextHTML(z)}</td>
           <td><span class="${z.bias === 'DEMAND' ? 'badge-demand' : 'badge-supply'} badge">${z.bias}</span></td>
           <td style="font-weight:700;">${z.pattern}</td>
-          <td>${priceFor(z)>0 ? '₹'+priceFor(z).toFixed(2) : '—'}<div style="font-size:.65rem">${Number.isFinite(cmpDistance(z)) ? cmpDistance(z).toFixed(2)+'% from proximal' : 'Current quote unavailable'}</div></td>
+          <td>${priceFor(z)>0 ? '₹'+priceFor(z).toFixed(2) : '—'}<div style="font-size:.65rem">${Number.isFinite(cmpDistance(z)) ? (cmpDistance(z)===0?'Inside zone':cmpDistance(z).toFixed(2)+'% from zone')+priceLabel(z) : 'Price unavailable'}</div></td>
           <td style="font-weight:700; color:${z.bias === 'DEMAND' ? 'var(--green)' : 'var(--red)'};">₹${Number(z.proximal || 0).toFixed(2)}</td>
           <td style="color:var(--strong-text);">₹${Number(z.distal || 0).toFixed(2)}</td>
-          <td><span class="badge ${priceFor(z)>=Math.min(z.proximal,z.distal)&&priceFor(z)<=Math.max(z.proximal,z.distal) ? 'badge-gold' : 'badge-muted'}">${priceFor(z)>=Math.min(z.proximal,z.distal)&&priceFor(z)<=Math.max(z.proximal,z.distal) ? '🎯 In Zone · ' : ''}${Number(z.testCount)===0?'Untested (Fresh)':'Tested (1x)'}</span></td>
+          <td><span class="badge ${priceFor(z)>=Math.min(z.proximal,z.distal)&&priceFor(z)<=Math.max(z.proximal,z.distal) ? 'badge-gold' : 'badge-muted'}">${priceFor(z)>=Math.min(z.proximal,z.distal)&&priceFor(z)<=Math.max(z.proximal,z.distal) ? (quoteIsRecent(z)?'🎯 In Zone · ':'Last known in zone · ') : ''}${Number(z.testCount)===0?'Untested (Fresh)':'Tested (1x)'}</span></td>
           <td style="min-width:180px;white-space:normal;line-height:1.9">${zoneActionHTML(z)} <button class="filter-btn" onclick="zoneAlertOpen(${rawZonesData.indexOf(z)})">🔔 Set Alert</button></td>
         </tr>
       `).join('');

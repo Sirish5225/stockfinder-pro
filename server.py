@@ -586,6 +586,17 @@ def journal_api():
         return jsonify(message='Unable to save trade to database. Check server logs.'),500
 
 
+class PartnerDemoAccount(db.Model):
+    __tablename__ = 'partner_demo_account'
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(120), unique=True, nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    enabled = db.Column(db.Boolean, nullable=False, default=True)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    session_version = db.Column(db.String(64), nullable=False)
+    last_login = db.Column(db.DateTime, nullable=True)
+    login_count = db.Column(db.Integer, nullable=False, default=0)
+
 # Explicit Application Context with Guaranteed Table Creation
 with app.app_context():
     try:
@@ -3538,6 +3549,14 @@ def prevent_auth_page_caching(response):
 @app.before_request
 def restrict_private_access():
     path = request.path
+    if path in PARTNER_DEMO_PATHS:
+        return None  # Dedicated routes validate reviewer sessions independently.
+    if session.get('partner_demo_id'):
+        if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/sitemap.xml', '/robots.txt', '/favicon.png', '/terms', '/privacy', '/refund-policy'):
+            return None
+        if path.startswith('/api/'):
+            return jsonify(message='Live APIs are unavailable to demo reviewers'), 403
+        return redirect(url_for('partner_demo_page'))
     if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout', '/sitemap.xml', '/robots.txt', '/favicon.png', '/terms', '/privacy', '/refund-policy'):
         return None
     if path in ('/account','/account/profile','/account/subscription','/account/billing') and is_admin(current_user()):
@@ -3618,7 +3637,7 @@ def admin_console():
     payments = Payment.query.order_by(Payment.created_at.desc()).all()
     active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
     paid = [p for p in payments if p.status in ('paid','captured','success')]
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a href="/admin/fo-sync">F&amp;O Sync</a><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p><a class="btn secondary" href="/admin/database-health">Database Health &amp; Recovery</a></p><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a href="/admin/fo-sync">F&amp;O Sync</a><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Partner Demo','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p><a class="btn secondary" href="/admin/database-health">Database Health &amp; Recovery</a></p><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
 
 
 def end_login_session(rec, reason):
@@ -3669,7 +3688,7 @@ def admin_login_activity():
         return app.response_class(out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=login_activity.csv','Cache-Control':'no-store'})
     return render_template_string(LOGIN_ACTIVITY_HTML,css=ADMIN_CSS,rows=rows,day=selected,csrf=session['activity_csrf'],counts={r['email']:sum(x['email']==r['email'] and x['login']!='Not recorded' for x in rows) for r in rows})
 
-LOGIN_ACTIVITY_HTML = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login Activity</title>{{css|safe}}<style>.table-wrap{overflow:auto}td{max-width:320px;overflow-wrap:anywhere}table{width:100%}form{margin:12px 0}</style></head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>User Login Activity</h1><p>All times IST. Valid session does not mean currently online. Last request updates at most once per minute. Older sessions have no recorded login time.</p><form method="get"><label>Login date <input type="date" name="day" value="{{day}}"></label><button class="btn">Filter</button> <a href="/admin/login-activity">Clear</a> · <a href="{{url_for('admin_login_activity',day=day,format='csv')}}">Download CSV</a></form><section class="card"><h2>Sessions ({{rows|length}})</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Login (IST)</th><th>Last request</th><th>Logout / revoked</th><th>Device / browser</th><th>IP address</th><th>Status</th><th>Recorded logins in view</th><th>Action</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.email}}</td><td>{{r.login}}</td><td>{{r.seen}}</td><td>{{r.end}} {{r.reason}}</td><td>{{r.device}}</td><td>{{r.ip}}</td><td>{{r.status}}</td><td>{{counts[r.email]}}</td><td>{% if r.can_revoke %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="session_id" value="{{r.id}}"><button class="btn secondary">Force logout</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="9">No sessions found</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>"""
+LOGIN_ACTIVITY_HTML = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login Activity</title>{{css|safe}}<style>.table-wrap{overflow:auto}td{max-width:320px;overflow-wrap:anywhere}table{width:100%}form{margin:12px 0}</style></head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Partner Demo','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>User Login Activity</h1><p>All times IST. Valid session does not mean currently online. Last request updates at most once per minute. Older sessions have no recorded login time.</p><form method="get"><label>Login date <input type="date" name="day" value="{{day}}"></label><button class="btn">Filter</button> <a href="/admin/login-activity">Clear</a> · <a href="{{url_for('admin_login_activity',day=day,format='csv')}}">Download CSV</a></form><section class="card"><h2>Sessions ({{rows|length}})</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Login (IST)</th><th>Last request</th><th>Logout / revoked</th><th>Device / browser</th><th>IP address</th><th>Status</th><th>Recorded logins in view</th><th>Action</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.email}}</td><td>{{r.login}}</td><td>{{r.seen}}</td><td>{{r.end}} {{r.reason}}</td><td>{{r.device}}</td><td>{{r.ip}}</td><td>{{r.status}}</td><td>{{counts[r.email]}}</td><td>{% if r.can_revoke %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="session_id" value="{{r.id}}"><button class="btn secondary">Force logout</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="9">No sessions found</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>"""
 
 @app.route('/admin/access-status')
 def access_status():
@@ -3708,7 +3727,7 @@ def manage_access():
         return redirect(url_for('manage_access'))
     emails = {e: True for e in INITIAL_INVITES}
     emails.update({r.email:r.allowed for r in InviteEmail.query.all()})
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section></main></body></html>''', css=ADMIN_CSS, csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Partner Demo','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section></main></body></html>''', css=ADMIN_CSS, csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
 
 @app.before_request
 def protect_market_apis():
@@ -6205,6 +6224,145 @@ if os.getenv('INDEX_OI_BACKGROUND','1')=='1':
 
 if os.getenv('SFP_PRECOMPUTE', '0') == '1' and __name__ != '__main__':
     start_zone_precompute()
+
+# ===== Isolated partner review sandbox (never uses market-data APIs) =====
+PARTNER_DEMO_PATHS = frozenset(('/partner-demo/login', '/partner-demo', '/partner-demo/logout', '/partner-demo/status'))
+PARTNER_DEMO_LOCK = threading.Lock()
+PARTNER_DEMO_ATTEMPTS = {}
+
+def partner_demo_csrf():
+    if not session.get('partner_demo_csrf'):
+        session['partner_demo_csrf'] = secrets.token_urlsafe(32)
+    return session['partner_demo_csrf']
+
+def partner_demo_check_csrf():
+    if not hmac.compare_digest(session.get('partner_demo_csrf', ''), request.form.get('csrf', '')) or not session.get('partner_demo_csrf'):
+        abort(403)
+
+def partner_demo_current():
+    identity = session.get('partner_demo_id')
+    if not identity:
+        return None
+    row = db.session.get(PartnerDemoAccount, identity)
+    if not row or not row.enabled or row.expires_at <= datetime.utcnow() or not hmac.compare_digest(row.session_version, str(session.get('partner_demo_version',''))):
+        session.pop('partner_demo_id', None)
+        session.pop('partner_demo_version', None)
+        return None
+    return row
+
+@app.after_request
+def partner_demo_headers(response):
+    if request.path.startswith(('/partner-demo','/admin/demo-accounts')):
+        response.headers['Cache-Control'] = 'no-store, private'
+        response.headers['X-Robots-Tag'] = 'noindex, nofollow'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'"
+        if request.path == '/partner-demo':
+            response.headers['Content-Security-Policy'] = response.headers['Content-Security-Policy'].replace("connect-src 'none'", "connect-src 'self'")
+    return response
+
+PARTNER_DEMO_CSS = '''<style>*{box-sizing:border-box}body{margin:0;background:#080d15;color:#e6edf5;font:14px system-ui,sans-serif}main{max-width:1120px;margin:28px auto;padding:0 18px}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 24px;border-bottom:1px solid #35404d;background:#101823;flex-wrap:wrap}.brand{font-size:22px;font-weight:800;color:#f5ad36}a{color:#f5ad36}h1,h2,h3{margin:0 0 14px}p{color:#aebbc9;line-height:1.6}.panel{background:#111a25;border:1px solid #34404d;border-radius:14px;padding:18px;margin:14px 0}.notice{background:#352711;color:#ffd387;border:1px solid #9d7128;padding:14px;border-radius:10px;line-height:1.5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.stat{font-size:25px;font-weight:750}.green{color:#40d391}.red{color:#ff7777}.muted{color:#aebbc9}button,.btn{background:#f5ad36;color:#111820;border:0;border-radius:8px;padding:10px 15px;font-weight:750;cursor:pointer;text-decoration:none;display:inline-block}button.secondary{background:#202e3c;color:#e6edf5;border:1px solid #455364}label{display:block;margin:12px 0 6px}input,select{background:#080d15;color:#e6edf5;border:1px solid #48576a;border-radius:8px;padding:11px;width:100%;font:inherit}form.inline{display:inline-block;margin:3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:12px 10px;border-bottom:1px solid #33404d;white-space:nowrap}th{color:#aebbc9;font-size:12px;text-transform:uppercase}nav{display:flex;gap:8px;flex-wrap:wrap}nav button[aria-selected=true]{background:#f5ad36;color:#111820}.tab{display:none}.tab.active{display:block}.small{font-size:12px}.login{max-width:440px;margin:45px auto}.actions{display:flex;gap:8px;flex-wrap:wrap}.chart{width:100%;height:auto;max-height:250px}.tag{display:inline-block;border:1px solid #526277;border-radius:20px;padding:5px 10px;font-size:12px}.error{color:#ff9b91}@media(max-width:600px){header{padding:14px}main{margin:18px auto;padding:0 12px}.panel{padding:12px}td,th{padding:10px 8px}}</style>'''
+PARTNER_DEMO_LOGIN = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>StockFinderPro Partner Demo</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro</span><a href="/">Home</a></header><main class="login"><section class="panel"><h1>Partner demo</h1><p>Restricted reviewer access. All market values in the demo are synthetic. No broker connection or order execution.</p>{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><label for="email">Demo email</label><input id="email" name="email" type="email" required maxlength="120" autocomplete="username"><label for="password">Demo password</label><input id="password" name="password" type="password" required maxlength="256" autocomplete="current-password"><p><button type="submit">Open demo</button></p></form></section></main></body></html>'''
+
+@app.route('/partner-demo/login', methods=['GET','POST'])
+def partner_demo_login():
+    if partner_demo_current():
+        return redirect(url_for('partner_demo_page'))
+    error = None
+    if request.method == 'POST':
+        partner_demo_check_csrf()
+        ip = client_ip() or request.remote_addr or 'unknown'
+        now = time.monotonic()
+        with PARTNER_DEMO_LOCK:
+            for key in list(PARTNER_DEMO_ATTEMPTS):
+                if now-PARTNER_DEMO_ATTEMPTS[key][0] >= 300: PARTNER_DEMO_ATTEMPTS.pop(key,None)
+            started,count = PARTNER_DEMO_ATTEMPTS.get(ip,(now,0))
+            if count >= 8 or (ip not in PARTNER_DEMO_ATTEMPTS and len(PARTNER_DEMO_ATTEMPTS)>=4096):
+                return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error='Too many attempts. Try again in five minutes.'),429
+            PARTNER_DEMO_ATTEMPTS[ip] = (started,count+1)
+        email = request.form.get('email','').strip().lower()
+        password = request.form.get('password','')
+        row = PartnerDemoAccount.query.filter_by(email=email).first() if len(email)<=120 else None
+        if row and len(password)<=256 and row.enabled and row.expires_at>datetime.utcnow() and check_password_hash(row.password_hash,password):
+            # Do not establish a User or DeviceLogin record for a demo reviewer.
+            revoke_device_login()
+            session['partner_demo_id'] = row.id
+            session['partner_demo_version'] = row.session_version
+            row.last_login = datetime.utcnow()
+            row.login_count = (row.login_count or 0)+1
+            db.session.commit()
+            with PARTNER_DEMO_LOCK: PARTNER_DEMO_ATTEMPTS.pop(ip,None)
+            return redirect(url_for('partner_demo_page'))
+        error = 'Invalid credentials or demo access expired.'
+    return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error=error), (401 if error else 200)
+
+@app.route('/partner-demo/logout', methods=['POST'])
+def partner_demo_logout():
+    partner_demo_check_csrf()
+    session.pop('partner_demo_id',None)
+    session.pop('partner_demo_version',None)
+    session.pop('partner_demo_csrf',None)
+    return redirect(url_for('partner_demo_login'))
+
+@app.route('/admin/demo-accounts',methods=['GET','POST'])
+def admin_demo_accounts():
+    if not is_admin(current_user()): abort(403)
+    message = None
+    if request.method=='POST':
+        partner_demo_check_csrf()
+        action=request.form.get('action','')
+        if action=='create':
+            email=request.form.get('email','').strip().lower()
+            password=request.form.get('password','')
+            days=request.form.get('days',30,type=int)
+            if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or len(email)>120 or not 12<=len(password)<=128 or days is None or not 1<=days<=90:
+                abort(400,'Use a valid email, password of 12–128 characters and validity of 1–90 days.')
+            if PartnerDemoAccount.query.filter_by(email=email).first() or User.query.filter_by(email=email).first() or email==os.getenv('STOCKFINDER_ADMIN_EMAIL','rjithendra7@gmail.com').strip().lower():
+                abort(409,'Use a unique reviewer email, not an existing account.')
+            row=PartnerDemoAccount(email=email,password_hash=generate_password_hash(password,method='pbkdf2:sha256'),enabled=True,expires_at=datetime.utcnow()+timedelta(days=days),session_version=secrets.token_urlsafe(32),login_count=0)
+            db.session.add(row)
+        else:
+            row=db.session.get(PartnerDemoAccount,request.form.get('id',type=int))
+            if not row: abort(404)
+            if action=='disable': row.enabled=False
+            elif action=='enable':
+                if row.expires_at<=datetime.utcnow(): abort(400,'Renew expired access first.')
+                row.enabled=True
+            elif action=='reset-password':
+                password=request.form.get('password','')
+                if not 12<=len(password)<=128: abort(400,'Use a password of 12–128 characters.')
+                row.password_hash=generate_password_hash(password,method='pbkdf2:sha256')
+            elif action=='renew':
+                days=request.form.get('days',30,type=int)
+                if days is None or not 1<=days<=90: abort(400)
+                row.expires_at=datetime.utcnow()+timedelta(days=days)
+                row.enabled=True
+            else: abort(400)
+            row.session_version=secrets.token_urlsafe(32)
+        db.session.commit()
+        return redirect(url_for('admin_demo_accounts'))
+    return render_template_string('''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Partner Demo Accounts</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro · Administration</span><a href="/admin">Back to admin</a></header><main><h1>Partner demo accounts</h1><div class="notice">Isolated demonstration only. No live market APIs, broker connections, payments, production user records or order execution are available to reviewers.</div><section class="panel"><h2>Create demo account</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="create"><div class="grid"><div><label for="email">Reviewer email</label><input id="email" name="email" type="email" maxlength="120" required></div><div><label for="password">Temporary password (12+ characters)</label><input id="password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></div><div><label for="days">Validity (days)</label><input id="days" name="days" type="number" min="1" max="90" value="30" required></div></div><p><button>Create demo account</button></p></form><p>Reviewer URL: <a href="/partner-demo/login">{{url}}</a>. Share the temporary credentials securely; passwords cannot be retrieved from the database.</p></section><section class="panel"><h2>Demo accounts</h2><div class="scroll"><table><thead><tr><th>Email</th><th>Status</th><th>Expiry (IST)</th><th>Last login (IST)</th><th>Logins</th><th>Actions</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{row.email}}</td><td>{{'Expired' if row.expires_at<=now else ('Active' if row.enabled else 'Disabled')}}</td><td>{{fmt(row.expires_at)}}</td><td>{{fmt(row.last_login) if row.last_login else 'Never'}}</td><td>{{row.login_count}}</td><td>{% for action,label in [('disable','Disable') if row.enabled else ('enable','Enable'),('renew','Renew 30 days')] %}<form method="post" class="inline"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{row.id}}"><input type="hidden" name="action" value="{{action}}"><button class="secondary">{{label}}</button></form>{% endfor %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{row.id}}"><input type="hidden" name="action" value="reset-password"><input type="password" name="password" placeholder="New password (12+ chars)" minlength="12" maxlength="128" autocomplete="new-password" required><button class="secondary">Reset password</button></form></td></tr>{% else %}<tr><td colspan="6">No demo accounts yet.</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>''',css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),rows=PartnerDemoAccount.query.order_by(PartnerDemoAccount.id.desc()).all(),now=datetime.utcnow(),fmt=lambda v:(v+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M'),url='https://stockfinderpro.in/partner-demo/login')
+
+@app.route('/partner-demo')
+def partner_demo_page():
+    row=partner_demo_current()
+    if not row: return redirect(url_for('partner_demo_login'))
+    # Separate static copy of the existing terminal, with browser-only fictional fixtures.
+    page = Path(basedir, 'partner_demo.html')
+    if not page.is_file():
+        return 'Partner demo file missing. Upload partner_demo.html next to server.py.', 503
+    html = page.read_text(encoding='utf-8')
+    html = html.replace('__DEMO_CSRF__', partner_demo_csrf()).replace('__DEMO_EXPIRY__', (row.expires_at+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M')).replace('__DEMO_TTL__', str(min(2147483647,max(1,int((row.expires_at-datetime.utcnow()).total_seconds()*1000)))))
+    return html
+
+@app.route('/partner-demo/status')
+def partner_demo_status():
+    if not partner_demo_current():
+        return jsonify(active=False), 401
+    return jsonify(active=True)
+
+
 
 if __name__ == "__main__":
     start_smart_orb_background_thread()

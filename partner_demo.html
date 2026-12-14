@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+
 <html lang="en">
 <head><script>/* Fictional fixtures: no broker data or production API calls. */
 const demoStockGroups=[['Nifty Pharma','AURORA','MEDORA','VITALIS',1],['Nifty Auto','MOTORA','AXION','VELOCITY',1],['Nifty IT','NEXORA','BYTEON','CLOUDIX',-1],['Nifty Bank','FINORA','VAULTIS','CAPITON',-1],['Nifty Metal','METALIX','FORGEX','ALLOYON',1],['Nifty Realty','TERRAVA','URBANA','HOMERA',-1]];
@@ -34,19 +35,14 @@ function demoFetch(input,options={}){const u=new URL(String(input),location.href
 function demoDrawChart(el,data){el._lastData=data;const plot=el.querySelector('.mini-plot'),meta=el.querySelector('.mini-meta');const rows=data.candles||[];if(!rows.length)return;el._demoRows=rows;let n=el._demoCount||Math.min(rows.length,Math.ceil(375/(Number(document.getElementById('mini-tf').value)||5)));n=Math.min(rows.length,Math.max(12,n));el._demoCount=n;const show=rows.slice(-n);const w=640,h=260,l=12,r=72,top=12,b=25;const low=Math.min(...show.map(x=>x[3])),high=Math.max(...show.map(x=>x[2])),span=high-low||1;const y=v=>top+(high-v)/span*(h-top-b),step=(w-l-r)/show.length;const x=i=>l+(i+.5)*step;let content='';for(let j=0;j<5;j++){let v=low+span*j/4;content+=`<path d="M${l} ${y(v)}H${w-r}" stroke="#617183" opacity=".25"/><text x="${w-r+7}" y="${y(v)+4}" fill="currentColor" font-size="11">${v.toFixed(2)}</text>`;}show.forEach((a,i)=>{let c=a[4]>=a[1]?'#26a69a':'#ef5350',yy=Math.min(y(a[1]),y(a[4])),hh=Math.max(1,Math.abs(y(a[1])-y(a[4])));content+=`<path d="M${x(i)} ${y(a[2])}V${y(a[3])}" stroke="${c}"/><rect x="${x(i)-step*.31}" y="${yy}" width="${Math.max(.6,step*.62)}" height="${hh}" fill="${c}"/>`;});content+=`<text x="12" y="252" fill="currentColor" font-size="11">${show[0][0].slice(0,10)} · Fictional candles</text>`;plot.innerHTML=`<svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" role="img" aria-label="Simulated candlestick chart">${content}<path id="demo-crosshair" d="" stroke="currentColor" stroke-dasharray="4 4" opacity=".6"/></svg>`;const svg=plot.firstChild;svg.onpointermove=e=>{const pos=(e.clientX-svg.getBoundingClientRect().left)/svg.getBoundingClientRect().width*w;const i=Math.max(0,Math.min(show.length-1,Math.floor((pos-l)/step)));const a=show[i];meta.textContent=`SIM · ${a[0].slice(11,16)} UTC · O ${a[1]} H ${a[2]} L ${a[3]} C ${a[4]}`;svg.querySelector('path:last-child').setAttribute('d',`M${x(i)} ${top}V${h-b}`);};svg.onpointerleave=()=>{meta.textContent='Simulated candles · scroll to zoom';svg.querySelector('path:last-child').setAttribute('d','');};plot.onwheel=e=>{e.preventDefault();el._demoCount=Math.max(12,Math.min(rows.length,Math.round(n*(e.deltaY>0?1.3:.75))));demoDrawChart(el,data);};meta.textContent='Simulated candles · scroll to zoom';}
 function demoResetChart(el){if(el?._lastData){el._demoCount=0;demoDrawChart(el,el._lastData);}}
 </script>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />  
-  <title>StockFinderPro | Partner Review</title><meta name="robots" content="noindex,nofollow">
-  
-  
-  
-  
-  <script>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
+<title>StockFinderPro | Partner Review</title><meta content="noindex,nofollow" name="robots"/>
+<script>
     const savedTheme = localStorage.getItem('theme');
     if (['dark','light','ocean','amoled'].includes(savedTheme)) document.documentElement.setAttribute('data-theme', savedTheme);
   </script>
-
-  <style>
+<style>
     :root {
       --bg: #030508; --panel: rgba(13, 18, 27, 0.82); --border: rgba(243, 156, 18, 0.18);
       --text: #94a3b8; --muted: #64748b; --green: #2ecc71; --red: #e74c3c; --primary: #f39c12;
@@ -1028,107 +1024,98 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 </style>
 </head>
 <body>
+<div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
+<aside class="sidebar" id="app-sidebar">
+<a aria-label="StockFinder Pro demo home" class="brand sfp-sidebar-brand" href="#" onclick="sfpNavigate('overview');return false"><span aria-hidden="true" class="sfp-brand-mark">⌕</span><span class="sfp-brand-name">StockFinder<em>Pro</em><small>TRADING SCREENER &amp; ZONE ANALYSIS</small></span><span class="dot" id="api-status" title="API connection status"></span></a>
+<div class="sfp-sidebar-scroll"><div class="sidebar-nav"><div class="sfp-section-label">MARKET WORKSPACE</div>
+<button aria-current="page" class="nav-btn active" data-sfp-side="overview" onclick="sfpNavigate('overview')"><span style="font-size:1.1rem;">◈</span> Market Overview</button>
+<button class="nav-btn" data-sfp-side="stocks" id="btn-scr" onclick="sfpNavigate('stocks')"><span style="font-size:1.1rem;">📊</span> Demo Screener</button>
+<button class="nav-btn" data-sfp-side="movers" onclick="sfpNavigate('movers')"><span style="font-size:1.1rem;">↗</span> Market Movers</button>
+<button class="nav-btn" data-sfp-side="pullback" onclick="sfpNavigate('pullback')"><span style="font-size:1.1rem;">⌁</span> Pullback Scanner</button><button class="nav-btn" onclick="document.getElementById('demo-oi').showModal(); demoOIRender()" type="button">▥   Options OI</button>
+<button class="nav-btn" data-sfp-side="sec" id="btn-sec" onclick="sfpNavigate('sec')"><span style="font-size:1.1rem;">🥧</span> Sector Heatmap</button>
+<button class="nav-btn" data-sfp-side="zones" id="btn-zones" onclick="sfpNavigate('zones')"><span style="font-size:1.1rem;">🎯</span> D&amp;S Zones</button>
+<button class="nav-btn" data-sfp-side="watchlist" id="btn-watchlist" onclick="sfpNavigate('watchlist')"><span style="font-size:1.1rem;">⭐</span> My Watchlist</button>
+<a class="nav-btn" href="#demo-journal" onclick="document.getElementById('demo-journal').showModal();return false"><span style="font-size:1.1rem;">▤</span> Trading Journal</a>
+</div>
+<div class="sfp-universe-section">
+<label style="font-size: 0.7rem; color: var(--muted); font-weight: 700; margin-bottom: 8px; display: block;">MARKET UNIVERSE</label>
+<select class="universe-dropdown" id="universe-selector" onchange="switchUniverse(this.value)">
+<option value="FO">📊 F&amp;O Universe (Default)</option>
+<option value="NIFTY500">📈 NIFTY 500</option>
+<option value="MIDCAP">🚀 Nifty Midcap 150</option>
+<option value="SMALLCAP">⚡ Nifty Smallcap 250</option>
+<option value="TOTALMARKET">🌐 Nifty Total Market</option>
+</select>
+</div>
+<div class="toggle-row" onclick="document.getElementById('auto-refresh-toggle').click()">
+<span class="toggle-label">🔄 Auto-Refresh</span>
+<label class="switch" onclick="event.stopPropagation()"><input checked="" id="auto-refresh-toggle" onchange="toggleAutoRefresh(this.checked)" type="checkbox"/><span class="slider"></span></label>
+</div>
+<div aria-label="Account menu" class="sfp-account-nav"><div class="sfp-section-label">ACCOUNT &amp; ACCESS</div><div style="padding:10px;color:var(--muted);font-size:11px">Reviewer access active · No broker connection or subscription required.</div><button class="nav-btn" onclick="document.getElementById('demo-help').showModal()" type="button">✦   AI Support · Demo</button>
 
-  <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
 
-  <aside class="sidebar" id="app-sidebar">
-    <a class="brand sfp-sidebar-brand" href="#" onclick="sfpNavigate('overview');return false" aria-label="StockFinder Pro demo home"><span class="sfp-brand-mark" aria-hidden="true">⌕</span><span class="sfp-brand-name">StockFinder<em>Pro</em><small>TRADING SCREENER &amp; ZONE ANALYSIS</small></span><span class="dot" id="api-status" title="API connection status"></span></a>
-    <div class="sfp-sidebar-scroll"><div class="sidebar-nav"><div class="sfp-section-label">MARKET WORKSPACE</div>
 
-      <button class="nav-btn active" aria-current="page" onclick="sfpNavigate('overview')" data-sfp-side="overview"><span style="font-size:1.1rem;">◈</span> Market Overview</button>
-      <button class="nav-btn" id="btn-scr" onclick="sfpNavigate('stocks')" data-sfp-side="stocks"><span style="font-size:1.1rem;">📊</span> Demo Screener</button>
-      <button class="nav-btn" onclick="sfpNavigate('movers')" data-sfp-side="movers"><span style="font-size:1.1rem;">↗</span> Market Movers</button>
-      <button class="nav-btn" data-sfp-side="pullback" onclick="sfpNavigate('pullback')"><span style="font-size:1.1rem;">⌁</span> Pullback Scanner</button>
-      <button class="nav-btn" id="btn-sec" onclick="sfpNavigate('sec')" data-sfp-side="sec"><span style="font-size:1.1rem;">🥧</span> Sector Heatmap</button>
-      <button class="nav-btn" id="btn-zones" onclick="sfpNavigate('zones')" data-sfp-side="zones"><span style="font-size:1.1rem;">🎯</span> D&S Zones</button>
-      <button class="nav-btn" id="btn-watchlist" onclick="sfpNavigate('watchlist')" data-sfp-side="watchlist"><span style="font-size:1.1rem;">⭐</span> My Watchlist</button>
-      <a class="nav-btn" href="#demo-journal" onclick="document.getElementById('demo-journal').showModal();return false"><span style="font-size:1.1rem;">▤</span> Trading Journal</a>
-    </div>
-    <div class="sfp-universe-section">
-        <label style="font-size: 0.7rem; color: var(--muted); font-weight: 700; margin-bottom: 8px; display: block;">MARKET UNIVERSE</label>
-        <select id="universe-selector" class="universe-dropdown" onchange="switchUniverse(this.value)">
-          <option value="FO">📊 F&O Universe (Default)</option>
-          <option value="NIFTY500">📈 NIFTY 500</option>
-          <option value="MIDCAP">🚀 Nifty Midcap 150</option>
-          <option value="SMALLCAP">⚡ Nifty Smallcap 250</option>
-          <option value="TOTALMARKET">🌐 Nifty Total Market</option>
-        </select>
-      </div>
-     <div class="toggle-row" onclick="document.getElementById('auto-refresh-toggle').click()">
-        <span class="toggle-label">🔄 Auto-Refresh</span>
-        <label class="switch" onclick="event.stopPropagation()"><input type="checkbox" id="auto-refresh-toggle" checked onchange="toggleAutoRefresh(this.checked)"><span class="slider"></span></label>
-      </div>
-      <div class="sfp-account-nav" aria-label="Account menu"><div class="sfp-section-label">ACCOUNT &amp; ACCESS</div>
-        <button type="button" class="nav-btn" onclick="sfpOpenBroker()">🔗 &nbsp; Connect Broker</button>
-        <a href="/admin" class="nav-btn" id="adminAccessLink" style="display:none">🔐 &nbsp; Administrator Console</a><a href="#" onclick="alert('Account details are disabled in reviewer mode.');return false" class="nav-btn">👤 &nbsp; Profile</a>
-        <a href="#" onclick="alert('Production settings are disabled in reviewer mode.');return false" class="nav-btn">⚙️ &nbsp; Settings</a>
-        <a href="#demo-logout" onclick="document.getElementById('demo-logout').submit();return false" class="nav-btn sfp-logout">🚪 &nbsp; Logout</a>
-      </div>
-      </div>
-      <div class="mono sfp-sidebar-clock" style="font-size: 0.75rem; color: var(--muted); text-align: center;">DEMO SESSION TIME<br><span id="clock" style="color:var(--strong-text); font-size: 1.1rem; font-weight: 700; display: block; margin-top: 4px;">--:--:--</span></div>
-  </aside>
-
-  <div class="main-wrapper">
-    <!-- Smooth Terminal Ticker Scroller -->
-    <div class="market-ticker-container">
-      <button class="hamburger-btn" onclick="toggleSidebar()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg></button>
-      <div class="ticker-wrapper"><div class="market-ticker-track" id="tickerTrack"><div class="ticker-item"><span class="ticker-symbol" style="color:var(--muted);">Loading Sector Ticker...</span></div></div></div>
-      <div id="theme-control"><div id="theme-swatches" inert role="group" aria-label="Terminal appearance"><button type="button" class="theme-swatch" data-mode="dark" aria-label="Color palette 1" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#101b23;--swatch-accent:#f6aa2a"><span aria-hidden="true"></span></button><button type="button" class="theme-swatch" data-mode="light" aria-label="Color palette 2" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#ffffff;--swatch-accent:#64748b"><span aria-hidden="true"></span></button><button type="button" class="theme-swatch" data-mode="ocean" aria-label="Color palette 3" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#0c2b41;--swatch-accent:#44c9ff"><span aria-hidden="true"></span></button><button type="button" class="theme-swatch" data-mode="amoled" aria-label="Color palette 4" aria-pressed="false" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#000000;--swatch-accent:#bfc5ce"><span aria-hidden="true"></span></button></div><button type="button" id="theme-arrow" aria-label="Show color options" aria-expanded="false" aria-controls="theme-swatches" onclick="setThemeDrawer(this.getAttribute('aria-expanded')!=='true')"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg></button></div>
-    </div>
-    <!-- Dedicated Market Pulse row, below the existing sector ticker -->
-    <div class="sfp-market-pulse" id="sfpMarketPulse" aria-label="Market indices and crude oil prices"><span class="sfp-pulse-time">Loading market prices…</span></div>
-
-    <div class="demo-banner"><b>PARTNER REVIEW · SIMULATED DATA</b><span>Fictional symbols and prices · No live broker data or order execution · Expires __DEMO_EXPIRY__ IST</span></div><main>
-      <!-- ================= SCREENER VIEW ================= -->
-      <div id="view-scr">
-        <div class="sfp-workspace" id="sfp-pane-overview">
-          <div class="sfp-page-head"><div><span class="sfp-page-kicker">MARKET / OVERVIEW</span><h2>Market Overview</h2><p>Market direction, sector participation and activity summary</p></div></div>
-        <section class="sfp-intelligence sfp-vfx-terminal panel sfp-command" id="sfp-vfx-terminal" aria-label="Market Alignment Intelligence">
-          <header class="vfx-head"><div><span class="vfx-kicker"><i class="vfx-status-dot" id="vfx-dot"></i> MARKET OVERVIEW</span><h3>Market Pulse</h3><p>Market direction, stock participation and leading sectors.</p></div><div class="vfx-head-right"><span id="sfp-intel-updated">Awaiting data</span></div></header>
-          <div class="sfp-index-trio" id="sfp-index-trio" aria-label="Index trends"><div class="sfp-index-cell">NIFTY 50<strong>Awaiting feed</strong></div><div class="sfp-index-cell">BANK NIFTY<strong>Awaiting feed</strong></div><div class="sfp-index-cell">SENSEX<strong>Awaiting feed</strong></div></div>
-          <div class="vfx-stage sfp-align-stage" id="vfx-stage" data-direction="unknown">
-            <canvas id="vfx-canvas" aria-hidden="true"></canvas><div class="vfx-stage-grid" aria-hidden="true"></div>
-            <div class="sfp-align-content"><div><span class="vfx-overline">TODAY’S MARKET DIRECTION</span><div class="vfx-direction" id="sfp-market-trend">Awaiting market data</div><div class="vfx-stage-sub" id="sfp-market-detail">Market state needs valid index and stock quotes</div><div class="sfp-sentiment" id="sfp-sentiment" hidden><div class="sfp-meter" role="img" id="sfp-meter"><i id="sfp-meter-pointer"></i></div><div class="sfp-meter-labels"><span>Bearish</span><span>Neutral</span><span>Bullish</span></div><div id="sfp-breadth-summary" class="sfp-meter-summary"></div></div></div><div class="sfp-align-steps" aria-label="Alignment layers"><div><small>01 · INDICES</small><strong id="sfp-align-indices">—</strong></div><div><small>02 · MARKET BREADTH</small><strong id="sfp-align-breadth">—</strong></div><div><small>03 · LEADING SECTOR</small><strong id="sfp-align-leadership">—</strong></div></div></div>
-            <div class="vfx-corner-label" id="vfx-market-state">FEED PENDING</div><div class="vfx-stage-foot"><span id="vfx-source">AWAITING VERIFIED DATA</span><span id="vfx-nifty-change">—</span></div>
-          </div>
-          <div class="sfp-leader-grid"><article class="sfp-leader sfp-leader-up"><div class="sfp-leader-title">↗ STRONGEST SECTOR <span id="sfp-up-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-up-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-up-stock">—</div><div class="sfp-leader-meta" id="sfp-up-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-up-evidence"></div></article><article class="sfp-leader sfp-leader-down"><div class="sfp-leader-title">↘ WEAKEST SECTOR <span id="sfp-down-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-down-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-down-stock">—</div><div class="sfp-leader-meta" id="sfp-down-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-down-evidence"></div></article></div>
-          <div class="sfp-command-foot"><span id="sfp-feed-status">Live quotes required. Missing technical feeds are marked unavailable.</span><span>Only available technical readings are shown.</span></div>
-          <div class="sfp-hidden-compat" aria-hidden="true"><span id="sfp-stock-trend"></span><span id="sfp-stock-detail"></span><span id="vfx-breadth"></span><span id="vfx-breadth-label"></span><span id="vfx-pressure"></span><span id="vfx-pressure-detail"></span><span id="vfx-alignment"></span><span id="vfx-alignment-detail"></span><span id="sfp-market-trend-compat"></span><span id="vfx-advance-bar"></span><span id="vfx-flat-bar"></span><span id="vfx-decline-bar"></span></div>
-        </section>
-        <div class="kpi-grid">
-          <div class="kpi-card" onclick="setFilter('Long Buildup')"><div class="kpi-title" style="color:var(--green);">Long Buildup</div><div class="kpi-val" id="k-lb">--</div></div>
-          <div class="kpi-card" onclick="setFilter('Short Buildup')"><div class="kpi-title" style="color:var(--red);">Short Buildup</div><div class="kpi-val" id="k-sb">--</div></div>
-          <div class="kpi-card" onclick="setFilter('Short Covering')"><div class="kpi-title" style="color:#38bdf8;">Short Covering</div><div class="kpi-val" id="k-sc">--</div></div>
-          <div class="kpi-card" onclick="setFilter('Long Unwinding')"><div class="kpi-title" style="color:#fbbf24;">Long Unwinding</div><div class="kpi-val" id="k-lu">--</div></div>
-        </div>
-
-        </div>
-        <div class="sfp-workspace" id="sfp-pane-movers" hidden>
-          <div class="sfp-page-head"><div><span class="sfp-page-kicker">MARKET / MOVERS</span><h2>Market Movers</h2><p>Rising and falling stocks, separated from the live screener</p></div></div>
-        <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><button class="filter-btn" id="mini-toggle" onclick="miniToggle()">Mini charts</button><select class="filter-btn" id="mini-tf" onchange="miniReset()"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option></select><span id="mini-status" style="font-size:11px;color:var(--muted)"></span></div><section id="mini-grid" hidden></section><section id="mini-tables" class="sfpm-dual-grid" aria-label="Market Movers">
-          <div class="sfpm-side sfpm-up"><div class="sfpm-side-head"><strong>↗ Top 20 Rising Stocks</strong><span id="sfpm-up-count">—</span></div>
-            <table class="sfpm-dual-table"><thead><tr><th>Stock / Sector</th><th>LTP</th><th>Volume</th><th>Change</th></tr></thead><tbody id="sfpm-up-rows"><tr><td colspan="4" class="sfpm-empty">Waiting for market feed…</td></tr></tbody></table></div>
-          <div class="sfpm-side sfpm-down"><div class="sfpm-side-head"><strong>↘ Top 20 Falling Stocks</strong><span id="sfpm-down-count">—</span></div>
-            <table class="sfpm-dual-table"><thead><tr><th>Stock / Sector</th><th>LTP</th><th>Volume</th><th>Change</th></tr></thead><tbody id="sfpm-down-rows"><tr><td colspan="4" class="sfpm-empty">Waiting for market feed…</td></tr></tbody></table></div>
-        </section>
-        <div class="sfpm-dual-note">Top 20 in each direction · Live screener feed · Volume activity only when supplied · No trade signals</div>
-
-        </div>
-        <div class="sfp-workspace" id="sfp-pane-stocks" hidden>
-          <div class="sfp-page-head"><div><span class="sfp-page-kicker">SCREENER / LIVE STOCKS</span><h2>Live Stock Screener</h2><p>Filters and market observations in one focused workspace</p></div><span class="sfp-live-pill"><i></i> Data as available</span></div>
-        <div class="toolbar">
-          <div class="filter-wrapper" id="screener-filters">
-            <button class="filter-btn active" onclick="setFilter('MOMENTUM_STABILITY', this)">◈ MOMENTUM STABILITY</button>
-            
-            <button class="filter-btn" onclick="setFilter('OPEN=LOW', this)">🟢 OPEN=LOW</button>
-            <button class="filter-btn" onclick="setFilter('OPEN=HIGH', this)">🔴 OPEN=HIGH</button>
-            <button class="filter-btn" onclick="setFilter('Long Buildup', this)">LONG</button>
-            <button class="filter-btn" onclick="setFilter('Short Buildup', this)">SHORT</button>
-          </div>
-          <div class="search-wrapper"><input type="text" id="search" class="search-box" placeholder="🔍 SEARCH SYMBOL..." oninput="renderTable()" /></div>
-        </div>
-
-        <style>
+<a class="nav-btn sfp-logout" href="#demo-logout" onclick="document.getElementById('demo-logout').submit();return false">🚪   Logout</a>
+</div>
+</div>
+<div class="mono sfp-sidebar-clock" style="font-size: 0.75rem; color: var(--muted); text-align: center;">DEMO SESSION TIME<br/><span id="clock" style="color:var(--strong-text); font-size: 1.1rem; font-weight: 700; display: block; margin-top: 4px;">--:--:--</span></div>
+</aside>
+<div class="main-wrapper">
+<!-- Smooth Terminal Ticker Scroller -->
+<div class="market-ticker-container">
+<button class="hamburger-btn" onclick="toggleSidebar()"><svg fill="none" height="22" stroke="currentColor" stroke-width="2" viewbox="0 0 24 24" width="22"><line x1="3" x2="21" y1="12" y2="12"></line><line x1="3" x2="21" y1="6" y2="6"></line><line x1="3" x2="21" y1="18" y2="18"></line></svg></button>
+<div class="ticker-wrapper"><div class="market-ticker-track" id="tickerTrack"><div class="ticker-item"><span class="ticker-symbol" style="color:var(--muted);">Loading Sector Ticker...</span></div></div></div>
+<div id="theme-control"><div aria-label="Terminal appearance" id="theme-swatches" inert="" role="group"><button aria-label="Color palette 1" aria-pressed="false" class="theme-swatch" data-mode="dark" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#101b23;--swatch-accent:#f6aa2a" type="button"><span aria-hidden="true"></span></button><button aria-label="Color palette 2" aria-pressed="false" class="theme-swatch" data-mode="light" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#ffffff;--swatch-accent:#64748b" type="button"><span aria-hidden="true"></span></button><button aria-label="Color palette 3" aria-pressed="false" class="theme-swatch" data-mode="ocean" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#0c2b41;--swatch-accent:#44c9ff" type="button"><span aria-hidden="true"></span></button><button aria-label="Color palette 4" aria-pressed="false" class="theme-swatch" data-mode="amoled" onclick="applySfpTheme(this.dataset.mode); setThemeDrawer(false)" style="--swatch-bg:#000000;--swatch-accent:#bfc5ce" type="button"><span aria-hidden="true"></span></button></div><button aria-controls="theme-swatches" aria-expanded="false" aria-label="Show color options" id="theme-arrow" onclick="setThemeDrawer(this.getAttribute('aria-expanded')!=='true')" type="button"><svg fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewbox="0 0 24 24" width="18"><path d="m15 6-6 6 6 6"></path></svg></button></div>
+</div>
+<!-- Dedicated Market Pulse row, below the existing sector ticker -->
+<div aria-label="Market indices and crude oil prices" class="sfp-market-pulse" id="sfpMarketPulse"><span class="sfp-pulse-time">Loading market prices…</span></div>
+<div class="demo-banner"><b>PARTNER REVIEW · SIMULATED DATA</b><span>Fictional symbols and prices · No live broker data or order execution · Expires __DEMO_EXPIRY__ IST</span></div><main>
+<!-- ================= SCREENER VIEW ================= -->
+<div id="view-scr">
+<div class="sfp-workspace" id="sfp-pane-overview">
+<div class="sfp-page-head"><div><span class="sfp-page-kicker">MARKET / OVERVIEW</span><h2>Market Overview</h2><p>Market direction, sector participation and activity summary</p></div></div>
+<section aria-label="Market Alignment Intelligence" class="sfp-intelligence sfp-vfx-terminal panel sfp-command" id="sfp-vfx-terminal">
+<header class="vfx-head"><div><span class="vfx-kicker"><i class="vfx-status-dot" id="vfx-dot"></i> MARKET OVERVIEW</span><h3>Market Pulse</h3><p>Market direction, stock participation and leading sectors.</p></div><div class="vfx-head-right"><span id="sfp-intel-updated">Awaiting data</span></div></header>
+<div aria-label="Index trends" class="sfp-index-trio" id="sfp-index-trio"><div class="sfp-index-cell">NIFTY 50<strong>Awaiting feed</strong></div><div class="sfp-index-cell">BANK NIFTY<strong>Awaiting feed</strong></div><div class="sfp-index-cell">SENSEX<strong>Awaiting feed</strong></div></div>
+<div class="vfx-stage sfp-align-stage" data-direction="unknown" id="vfx-stage">
+<canvas aria-hidden="true" id="vfx-canvas"></canvas><div aria-hidden="true" class="vfx-stage-grid"></div>
+<div class="sfp-align-content"><div><span class="vfx-overline">TODAY’S MARKET DIRECTION</span><div class="vfx-direction" id="sfp-market-trend">Awaiting market data</div><div class="vfx-stage-sub" id="sfp-market-detail">Market state needs valid index and stock quotes</div><div class="sfp-sentiment" hidden="" id="sfp-sentiment"><div class="sfp-meter" id="sfp-meter" role="img"><i id="sfp-meter-pointer"></i></div><div class="sfp-meter-labels"><span>Bearish</span><span>Neutral</span><span>Bullish</span></div><div class="sfp-meter-summary" id="sfp-breadth-summary"></div></div></div><div aria-label="Alignment layers" class="sfp-align-steps"><div><small>01 · INDICES</small><strong id="sfp-align-indices">—</strong></div><div><small>02 · MARKET BREADTH</small><strong id="sfp-align-breadth">—</strong></div><div><small>03 · LEADING SECTOR</small><strong id="sfp-align-leadership">—</strong></div></div></div>
+<div class="vfx-corner-label" id="vfx-market-state">FEED PENDING</div><div class="vfx-stage-foot"><span id="vfx-source">AWAITING VERIFIED DATA</span><span id="vfx-nifty-change">—</span></div>
+</div>
+<div class="sfp-leader-grid"><article class="sfp-leader sfp-leader-up"><div class="sfp-leader-title">↗ STRONGEST SECTOR <span id="sfp-up-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-up-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-up-stock">—</div><div class="sfp-leader-meta" id="sfp-up-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-up-evidence"></div></article><article class="sfp-leader sfp-leader-down"><div class="sfp-leader-title">↘ WEAKEST SECTOR <span id="sfp-down-confirm">Pending</span></div><div class="sfp-leader-sector" id="sfp-down-sector">Awaiting sector data</div><div class="sfp-leader-stock" id="sfp-down-stock">—</div><div class="sfp-leader-meta" id="sfp-down-meta">No verified confirmation yet</div><div class="sfp-evidence" id="sfp-down-evidence"></div></article></div>
+<div class="sfp-command-foot"><span id="sfp-feed-status">Live quotes required. Missing technical feeds are marked unavailable.</span><span>Only available technical readings are shown.</span></div>
+<div aria-hidden="true" class="sfp-hidden-compat"><span id="sfp-stock-trend"></span><span id="sfp-stock-detail"></span><span id="vfx-breadth"></span><span id="vfx-breadth-label"></span><span id="vfx-pressure"></span><span id="vfx-pressure-detail"></span><span id="vfx-alignment"></span><span id="vfx-alignment-detail"></span><span id="sfp-market-trend-compat"></span><span id="vfx-advance-bar"></span><span id="vfx-flat-bar"></span><span id="vfx-decline-bar"></span></div>
+</section>
+<div class="kpi-grid">
+<div class="kpi-card" onclick="setFilter('Long Buildup')"><div class="kpi-title" style="color:var(--green);">Long Buildup</div><div class="kpi-val" id="k-lb">--</div></div>
+<div class="kpi-card" onclick="setFilter('Short Buildup')"><div class="kpi-title" style="color:var(--red);">Short Buildup</div><div class="kpi-val" id="k-sb">--</div></div>
+<div class="kpi-card" onclick="setFilter('Short Covering')"><div class="kpi-title" style="color:#38bdf8;">Short Covering</div><div class="kpi-val" id="k-sc">--</div></div>
+<div class="kpi-card" onclick="setFilter('Long Unwinding')"><div class="kpi-title" style="color:#fbbf24;">Long Unwinding</div><div class="kpi-val" id="k-lu">--</div></div>
+</div>
+</div>
+<div class="sfp-workspace" hidden="" id="sfp-pane-movers">
+<div class="sfp-page-head"><div><span class="sfp-page-kicker">MARKET / MOVERS</span><h2>Market Movers</h2><p>Rising and falling stocks, separated from the live screener</p></div></div>
+<div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><button class="filter-btn" id="mini-toggle" onclick="miniToggle()">Mini charts</button><select class="filter-btn" id="mini-tf" onchange="miniReset()"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option></select><span id="mini-status" style="font-size:11px;color:var(--muted)"></span></div><section hidden="" id="mini-grid"></section><section aria-label="Market Movers" class="sfpm-dual-grid" id="mini-tables">
+<div class="sfpm-side sfpm-up"><div class="sfpm-side-head"><strong>↗ Top 20 Rising Stocks</strong><span id="sfpm-up-count">—</span></div>
+<table class="sfpm-dual-table"><thead><tr><th>Stock / Sector</th><th>LTP</th><th>Volume</th><th>Change</th></tr></thead><tbody id="sfpm-up-rows"><tr><td class="sfpm-empty" colspan="4">Waiting for market feed…</td></tr></tbody></table></div>
+<div class="sfpm-side sfpm-down"><div class="sfpm-side-head"><strong>↘ Top 20 Falling Stocks</strong><span id="sfpm-down-count">—</span></div>
+<table class="sfpm-dual-table"><thead><tr><th>Stock / Sector</th><th>LTP</th><th>Volume</th><th>Change</th></tr></thead><tbody id="sfpm-down-rows"><tr><td class="sfpm-empty" colspan="4">Waiting for market feed…</td></tr></tbody></table></div>
+</section>
+<div class="sfpm-dual-note">Top 20 in each direction · Live screener feed · Volume activity only when supplied · No trade signals</div>
+</div>
+<div class="sfp-workspace" hidden="" id="sfp-pane-stocks">
+<div class="sfp-page-head"><div><span class="sfp-page-kicker">SCREENER / LIVE STOCKS</span><h2>Live Stock Screener</h2><p>Filters and market observations in one focused workspace</p></div><span class="sfp-live-pill"><i></i> Data as available</span></div>
+<div class="toolbar">
+<div class="filter-wrapper" id="screener-filters">
+<button class="filter-btn active" onclick="setFilter('MOMENTUM_STABILITY', this)">◈ MOMENTUM STABILITY</button>
+<button class="filter-btn" onclick="setFilter('OPEN=LOW', this)">🟢 OPEN=LOW</button>
+<button class="filter-btn" onclick="setFilter('OPEN=HIGH', this)">🔴 OPEN=HIGH</button>
+<button class="filter-btn" onclick="setFilter('Long Buildup', this)">LONG</button>
+<button class="filter-btn" onclick="setFilter('Short Buildup', this)">SHORT</button>
+</div>
+<div class="search-wrapper"><input class="search-box" id="search" oninput="renderTable()" placeholder="🔍 SEARCH SYMBOL..." type="text"/></div>
+</div>
+<style>
           #ms-panel .ms-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
           #ms-panel .ms-stat{border:var(--glass-border);border-radius:10px;padding:12px;background:var(--input-bg);min-width:0}
           #ms-panel .ms-stat b{display:block;font-size:1.5rem;margin-bottom:3px}
@@ -1146,139 +1133,133 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
           #ms-panel .ms-reject{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 0;border-bottom:var(--glass-border);font-size:.8rem}
           @media(max-width:600px){#ms-panel .ms-stat{padding:8px}#ms-panel .ms-stat b{font-size:1.2rem}#ms-panel th,#ms-panel td{padding:8px 4px;font-size:.7rem}#ms-panel .badge{font-size:.62rem;padding:3px 5px}#ms-panel .ms-stat small{font-size:.65rem}}
         </style>
-        <div id="ms-panel" style="display:none;margin:12px 0;">
-          <div class="panel" style="padding:14px;margin-bottom:12px;"><h3>Momentum Stability · F&amp;O</h3><p id="ms-status" style="color:var(--muted);font-size:.8rem;">Loading verified candles…</p><div class="ms-summary"><div class="ms-stat"><b id="ms-strong-count" class="val-up">—</b><small>Strong · priority</small></div><div class="ms-stat"><b id="ms-watch-count" style="color:var(--primary)">—</b><small>Watch · qualified</small></div><div class="ms-stat"><b id="ms-reject-count" class="val-down">—</b><small>Not qualified</small></div></div><p id="ms-coverage" style="font-size:.75rem;color:var(--muted)"></p><p style="font-size:.72rem;color:var(--muted);margin-top:6px">Strong means shortlist, not an entry signal. Scores are rule-based, not success probabilities. Counts reflect the latest completed scan and search filter.</p></div>
-          <div class="panel" style="padding:12px;margin-bottom:12px;"><h3 class="val-up">Strong · Bullish</h3><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-bullish"></tbody></table></div>
-          <div class="panel" style="padding:12px;margin-bottom:12px;"><h3 class="val-down">Strong · Bearish</h3><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-bearish"></tbody></table></div>
-          <details class="panel" id="ms-watch-panel" style="padding:12px;margin-bottom:12px;" open><summary style="color:var(--primary)">Watchlist · Other qualified stocks</summary><p style="font-size:.75rem;color:var(--muted);margin:8px 0">Passed the same trend rules, outside priority shortlist.</p><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-watch"></tbody></table></details>
-          <details class="panel" id="ms-reject-panel" style="padding:12px;margin-bottom:12px;"><summary>Not qualified / scan details</summary><div id="ms-diagnostics" style="margin:10px 0;"></div></details>
-          <div class="panel" style="padding:12px;"><h3>Reversal warnings</h3><p id="ms-warnings" style="font-size:.85rem;overflow-wrap:anywhere;color:var(--muted);"></p></div>
-        </div>
-        <div class="table-container" id="table-wrapper">
-          <table>
-            <thead>
-              <tr>
-                <th style="width: 35px; text-align: center;">⭐</th>
-                <th onclick="toggleSort('symbol')">Symbol ↕</th>
-                <th onclick="toggleSort('ltp')">LTP (₹) ↕</th>
-                <th onclick="toggleSort('pricePct')">Chg % ↕</th>
-                <th onclick="toggleSort('volume')">Volume ↕</th>
-                <th onclick="toggleSort('oiPct')">OI % ↕</th>
-                <th onclick="toggleSort('buildup')">Buildup ↕</th>
-                <th onclick="toggleSort('momentumScore')">Momentum ▼</th>
-                <th>PRICE TREND</th>
-                <th>MARKET OBSERVATION</th>
-              </tr>
-            </thead>
-            <tbody id="tbody">
-              <tr><td colspan="10" style="text-align:center; padding:3rem; color:var(--muted);">Loading Market Data...</td></tr>
-            </tbody>
-          </table>
-        </div>
-        </div>
-      </div>
-
-
-      <!-- PULLBACK SCANNER VIEW -->
-      <div id="view-pullback" style="display:none">
-        <div class="panel">
-          <div class="sfp-pullback-heading"><h3 style="color:var(--strong-text);margin:0">📈 Pullback Scanner</h3><button type="button" class="filter-btn sfp-pullback-back" onclick="sfpNavigate('stocks')" aria-label="Back to Demo Screener">← Back to Screener</button></div>
-          <p style="font-size:.76rem;margin-bottom:16px">5-minute and 15-minute Swing Pullbacks: strong impulse, controlled retracement and prior swing breakout. Latest available session, completed candles only; VWAP and alignment are optional context.</p>
-          <div class="toolbar" style="gap:10px">
-            <label>Timeframe <select class="universe-dropdown" style="width:auto" id="pb-tf" onchange="fetchPullbacks(true)"><option value="5">5 Minutes</option><option value="15">15 Minutes</option></select></label>
-            <label>Setup <select class="universe-dropdown" style="width:auto" id="pb-pattern" onchange="renderPullbacks()"><option value="Swing Pullback">Swing Pullback</option></select></label>
-            <label>Direction <select class="universe-dropdown" style="width:auto" id="pb-direction" onchange="renderPullbacks()"><option value="All">All</option><option value="Bullish">Bullish</option><option value="Bearish">Bearish</option></select></label>
-            <label>Momentum <select class="universe-dropdown" style="width:auto" id="pb-momentum" onchange="renderPullbacks()"><option value="All">All Momentum</option><option value="Strong">Strong</option><option value="Moderate">Moderate</option></select></label>
-            <button class="filter-btn" onclick="fetchPullbacks(true)">↻ Refresh</button>
-          </div>
-          <div id="pb-status" style="font-size:.78rem;margin-bottom:10px;color:var(--muted)">Waiting for scan...</div>
-          <div class="table-container" style="min-height:300px;max-height:calc(100vh - 350px)">
-            <table><thead><tr><th>Stock</th><th>Type</th><th>Signal</th><th>Pullback IST</th><th>Momentum</th><th>Trigger ₹</th><th>Stop ₹</th><th>Target ₹</th><th>Depth</th><th>Count</th><th>Sector</th><th>Alignment</th><th>VWAP</th></tr></thead>
-            <tbody id="pb-tbody"><tr><td colspan="13">Open scanner to load results</td></tr></tbody></table>
-          </div>
-        </div>
-      </div>
-
-      <!-- ================= WATCHLIST VIEW ================= -->
-      <div id="view-watchlist" style="display: none;">
-        <div class="panel">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px"><h3 style="font-size:1.15rem;color:var(--strong-text)">⭐ My Custom Watchlist</h3><button id="watchlist-clear" class="filter-btn" style="color:var(--red)" onclick="clearWatchlist()" disabled>Clear All</button></div><p id="watchlist-message" role="status" style="font-size:.8rem;color:var(--muted)"></p>
-          <p style="font-size: 0.75rem; color: var(--muted); margin-bottom: 1.5rem;">Quick tracking of your bookmarked stocks across market sessions.</p>
-          <div class="table-container" style="max-height: calc(100vh - 280px); min-height: 400px;">
-            <table>
-              <thead>
-                <tr>
-                  <th style="width: 35px; text-align: center;">⭐</th>
-                  <th>Symbol</th>
-                  <th>LTP (₹)</th>
-                  <th>Chg %</th>
-                  <th>Volume</th>
-                  <th>Buildup</th>
-                  <th>Momentum</th>
-                  <th>Sector</th>
-                </tr>
-              </thead>
-              <tbody id="watchlist-tbody">
-                <tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">No stocks in watchlist yet. Click the star icon (☆) on any stock in the screener to bookmark it.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <!-- ================= SECTOR VIEW ================= -->
-      <div id="view-sec" style="display: none;">
-        <div class="panel" style="background: transparent; border: none; padding: 0; box-shadow: none;">
-          <div style="font-size: 0.75rem; color: var(--muted); margin-bottom: 1.5rem; display: flex; flex-wrap: wrap; gap: 1.5rem; background: var(--input-bg); padding: 0.8rem 1rem; border-radius: 8px;">
-            <span>📊 Market Breadth: <strong style="color:var(--green);" id="breadth-adv">--</strong> Adv / <strong style="color:var(--red);" id="breadth-dec">--</strong> Dec</span>
-            <span>📦 Total Volume: <strong style="color:var(--strong-text);" id="breadth-vol">--</strong></span>
-          </div>
-          <div class="sector-side-by-side">
-            <div class="panel">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.8rem;">
-                <div class="sec-section-title" id="heatmap-section-header">🟩 Sector Heatmap</div>
-                <button class="filter-btn" id="reset-heatmap-btn" onclick="selectedHeatmapSector=null; renderSectors();" style="display: none; background: rgba(243, 156, 18, 0.15); color: var(--primary); padding: 0.3rem 0.6rem; font-size: 0.7rem;">⬅ Back to Sectors</button>
-              </div>
-              <div id="sec-heatmap-section" class="sector-treemap-grid" style="max-height: 520px; overflow-y: auto; margin-top: 1rem;"><div style="color: var(--muted);">Loading Heatmap...</div></div>
-            </div>
-            <div class="panel">
-              <div class="sec-section-title">📊 PERFORMANCE RANKINGS</div>
-              <div class="ranking-list-col" id="sec-bars-section" style="max-height: 520px; overflow-y: auto; margin-top: 1rem;"><div style="color: var(--muted);">Loading Rankings...</div></div>
-            </div>
-          </div>
-          <section class="panel" aria-labelledby="about-sector-heatmap-title" style="margin-top:1.25rem;padding:1.5rem;background:linear-gradient(135deg,var(--panel),var(--input-bg));border:1px solid var(--border);">
-            <div style="display:flex;align-items:center;gap:.65rem;margin-bottom:.7rem;">
-              <span style="color:var(--primary);font-size:1.15rem;">▦</span>
-              <h3 id="about-sector-heatmap-title" style="margin:0;color:var(--strong-text);font-size:1.05rem;">About Sector Heatmap</h3>
-            </div>
-            <p style="color:var(--muted);font-size:.83rem;line-height:1.8;margin:0 0 1rem;max-width:950px;">The Sector Heatmap gives you a quick visual overview of market strength and weakness across stock-market sectors. Each tile shows the sector's average percentage price change for the stocks currently included in your selected market universe.</p>
-            <div class="sfp-heatmap-info-grid">
-              <div class="sfp-heatmap-info-item"><strong><span style="color:var(--green);">●</span> Green — Positive Momentum</strong><p>Sectors with a positive average price change. A stronger reading can help you identify areas showing relative buying interest.</p></div>
-              <div class="sfp-heatmap-info-item"><strong><span style="color:var(--red);">●</span> Red — Negative Momentum</strong><p>Sectors with a negative average price change. Use these readings to spot weaker areas of the market.</p></div>
-              <div class="sfp-heatmap-info-item"><strong><span style="color:var(--primary);">↗</span> Explore Individual Stocks</strong><p>Click any sector tile to see its constituent stocks, then use the performance rankings to compare sectors.</p></div>
-            </div>
-            <p style="color:var(--muted);font-size:.73rem;line-height:1.7;margin:1rem 0 0;border-top:1px solid var(--border);padding-top:.8rem;">Trading tip: Use sector strength as context alongside price action, volume, and demand/supply zones—not as a standalone buy or sell signal. Sector readings reflect the stocks available in the current data set.</p>
-          </section>
-        </div>
-      </div>
-
-      <!-- ================= DEMAND & SUPPLY ZONES VIEW ================= -->
-      <div id="view-zones" style="display: none;">
-        <div class="panel">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.2rem; flex-wrap: wrap; gap: 10px;">
-            <div>
-              <h3 style="font-size: 1.15rem; font-weight: 700; color: var(--strong-text);">Institutional Demand & Supply Zones</h3>
-              <p style="font-size: 0.72rem; color: var(--muted); margin-top: 3px;">Auto-scans past candles to detect unviolated Proximal and Distal levels.</p>
-            </div>
-            
-            <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-              <button class="filter-btn" onclick="azOpen()">🔔 Auto Zone Alerts</button> <button class="filter-btn" onclick="customPriceOpen()">🔔 Custom Price Alert</button> <button class="filter-btn" onclick="historyOpen()">◷ Alerts History</button>
-              <select id="zones-bias-filter" aria-label="Demand or Supply zones" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
-                <option value="ALL">Demand &amp; Supply</option>
-                <option value="DEMAND">Demand Only</option>
-                <option value="SUPPLY">Supply Only</option>
-              </select>
-              <select id="zones-pattern-filter" aria-label="Zone pattern" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
+<div id="ms-panel" style="display:none;margin:12px 0;">
+<div class="panel" style="padding:14px;margin-bottom:12px;"><h3>Momentum Stability · F&amp;O</h3><p id="ms-status" style="color:var(--muted);font-size:.8rem;">Loading verified candles…</p><div class="ms-summary"><div class="ms-stat"><b class="val-up" id="ms-strong-count">—</b><small>Strong · priority</small></div><div class="ms-stat"><b id="ms-watch-count" style="color:var(--primary)">—</b><small>Watch · qualified</small></div><div class="ms-stat"><b class="val-down" id="ms-reject-count">—</b><small>Not qualified</small></div></div><p id="ms-coverage" style="font-size:.75rem;color:var(--muted)"></p><p style="font-size:.72rem;color:var(--muted);margin-top:6px">Strong means shortlist, not an entry signal. Scores are rule-based, not success probabilities. Counts reflect the latest completed scan and search filter.</p></div>
+<div class="panel" style="padding:12px;margin-bottom:12px;"><h3 class="val-up">Strong · Bullish</h3><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-bullish"></tbody></table></div>
+<div class="panel" style="padding:12px;margin-bottom:12px;"><h3 class="val-down">Strong · Bearish</h3><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-bearish"></tbody></table></div>
+<details class="panel" id="ms-watch-panel" open="" style="padding:12px;margin-bottom:12px;"><summary style="color:var(--primary)">Watchlist · Other qualified stocks</summary><p style="font-size:.75rem;color:var(--muted);margin:8px 0">Passed the same trend rules, outside priority shortlist.</p><table><thead><tr><th style="width:32%">Stock</th><th style="width:25%">Direction</th><th style="width:18%">Score</th><th>Status</th></tr></thead><tbody id="ms-watch"></tbody></table></details>
+<details class="panel" id="ms-reject-panel" style="padding:12px;margin-bottom:12px;"><summary>Not qualified / scan details</summary><div id="ms-diagnostics" style="margin:10px 0;"></div></details>
+<div class="panel" style="padding:12px;"><h3>Reversal warnings</h3><p id="ms-warnings" style="font-size:.85rem;overflow-wrap:anywhere;color:var(--muted);"></p></div>
+</div>
+<div class="table-container" id="table-wrapper">
+<table>
+<thead>
+<tr>
+<th style="width: 35px; text-align: center;">⭐</th>
+<th onclick="toggleSort('symbol')">Symbol ↕</th>
+<th onclick="toggleSort('ltp')">LTP (₹) ↕</th>
+<th onclick="toggleSort('pricePct')">Chg % ↕</th>
+<th onclick="toggleSort('volume')">Volume ↕</th>
+<th onclick="toggleSort('oiPct')">OI % ↕</th>
+<th onclick="toggleSort('buildup')">Buildup ↕</th>
+<th onclick="toggleSort('momentumScore')">Momentum ▼</th>
+<th>PRICE TREND</th>
+<th>MARKET OBSERVATION</th>
+</tr>
+</thead>
+<tbody id="tbody">
+<tr><td colspan="10" style="text-align:center; padding:3rem; color:var(--muted);">Loading Market Data...</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<!-- PULLBACK SCANNER VIEW -->
+<div id="view-pullback" style="display:none">
+<div class="panel">
+<div class="sfp-pullback-heading"><h3 style="color:var(--strong-text);margin:0">📈 Pullback Scanner</h3><button aria-label="Back to Demo Screener" class="filter-btn sfp-pullback-back" onclick="sfpNavigate('stocks')" type="button">← Back to Screener</button></div>
+<p style="font-size:.76rem;margin-bottom:16px">5-minute and 15-minute Swing Pullbacks: strong impulse, controlled retracement and prior swing breakout. Latest available session, completed candles only; VWAP and alignment are optional context.</p>
+<div class="toolbar" style="gap:10px">
+<label>Timeframe <select class="universe-dropdown" id="pb-tf" onchange="fetchPullbacks(true)" style="width:auto"><option value="5">5 Minutes</option><option value="15">15 Minutes</option></select></label>
+<label>Setup <select class="universe-dropdown" id="pb-pattern" onchange="renderPullbacks()" style="width:auto"><option value="Swing Pullback">Swing Pullback</option></select></label>
+<label>Direction <select class="universe-dropdown" id="pb-direction" onchange="renderPullbacks()" style="width:auto"><option value="All">All</option><option value="Bullish">Bullish</option><option value="Bearish">Bearish</option></select></label>
+<label>Momentum <select class="universe-dropdown" id="pb-momentum" onchange="renderPullbacks()" style="width:auto"><option value="All">All Momentum</option><option value="Strong">Strong</option><option value="Moderate">Moderate</option></select></label>
+<button class="filter-btn" onclick="fetchPullbacks(true)">↻ Refresh</button>
+</div>
+<div id="pb-status" style="font-size:.78rem;margin-bottom:10px;color:var(--muted)">Waiting for scan...</div>
+<div class="table-container" style="min-height:300px;max-height:calc(100vh - 350px)">
+<table><thead><tr><th>Stock</th><th>Type</th><th>Signal</th><th>Pullback IST</th><th>Momentum</th><th>Trigger ₹</th><th>Stop ₹</th><th>Target ₹</th><th>Depth</th><th>Count</th><th>Sector</th><th>Alignment</th><th>VWAP</th></tr></thead>
+<tbody id="pb-tbody"><tr><td colspan="13">Open scanner to load results</td></tr></tbody></table>
+</div>
+</div>
+</div>
+<!-- ================= WATCHLIST VIEW ================= -->
+<div id="view-watchlist" style="display: none;">
+<div class="panel">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px"><h3 style="font-size:1.15rem;color:var(--strong-text)">⭐ My Custom Watchlist</h3><button class="filter-btn" disabled="" id="watchlist-clear" onclick="clearWatchlist()" style="color:var(--red)">Clear All</button></div><p id="watchlist-message" role="status" style="font-size:.8rem;color:var(--muted)"></p>
+<p style="font-size: 0.75rem; color: var(--muted); margin-bottom: 1.5rem;">Quick tracking of your bookmarked stocks across market sessions.</p>
+<div class="table-container" style="max-height: calc(100vh - 280px); min-height: 400px;">
+<table>
+<thead>
+<tr>
+<th style="width: 35px; text-align: center;">⭐</th>
+<th>Symbol</th>
+<th>LTP (₹)</th>
+<th>Chg %</th>
+<th>Volume</th>
+<th>Buildup</th>
+<th>Momentum</th>
+<th>Sector</th>
+</tr>
+</thead>
+<tbody id="watchlist-tbody">
+<tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">No stocks in watchlist yet. Click the star icon (☆) on any stock in the screener to bookmark it.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<!-- ================= SECTOR VIEW ================= -->
+<div id="view-sec" style="display: none;">
+<div class="panel" style="background: transparent; border: none; padding: 0; box-shadow: none;">
+<div style="font-size: 0.75rem; color: var(--muted); margin-bottom: 1.5rem; display: flex; flex-wrap: wrap; gap: 1.5rem; background: var(--input-bg); padding: 0.8rem 1rem; border-radius: 8px;">
+<span>📊 Market Breadth: <strong id="breadth-adv" style="color:var(--green);">--</strong> Adv / <strong id="breadth-dec" style="color:var(--red);">--</strong> Dec</span>
+<span>📦 Total Volume: <strong id="breadth-vol" style="color:var(--strong-text);">--</strong></span>
+</div>
+<div class="sector-side-by-side">
+<div class="panel">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.8rem;">
+<div class="sec-section-title" id="heatmap-section-header">🟩 Sector Heatmap</div>
+<button class="filter-btn" id="reset-heatmap-btn" onclick="selectedHeatmapSector=null; renderSectors();" style="display: none; background: rgba(243, 156, 18, 0.15); color: var(--primary); padding: 0.3rem 0.6rem; font-size: 0.7rem;">⬅ Back to Sectors</button>
+</div>
+<div class="sector-treemap-grid" id="sec-heatmap-section" style="max-height: 520px; overflow-y: auto; margin-top: 1rem;"><div style="color: var(--muted);">Loading Heatmap...</div></div>
+</div>
+<div class="panel">
+<div class="sec-section-title">📊 PERFORMANCE RANKINGS</div>
+<div class="ranking-list-col" id="sec-bars-section" style="max-height: 520px; overflow-y: auto; margin-top: 1rem;"><div style="color: var(--muted);">Loading Rankings...</div></div>
+</div>
+</div>
+<section aria-labelledby="about-sector-heatmap-title" class="panel" style="margin-top:1.25rem;padding:1.5rem;background:linear-gradient(135deg,var(--panel),var(--input-bg));border:1px solid var(--border);">
+<div style="display:flex;align-items:center;gap:.65rem;margin-bottom:.7rem;">
+<span style="color:var(--primary);font-size:1.15rem;">▦</span>
+<h3 id="about-sector-heatmap-title" style="margin:0;color:var(--strong-text);font-size:1.05rem;">About Sector Heatmap</h3>
+</div>
+<p style="color:var(--muted);font-size:.83rem;line-height:1.8;margin:0 0 1rem;max-width:950px;">The Sector Heatmap gives you a quick visual overview of market strength and weakness across stock-market sectors. Each tile shows the sector's average percentage price change for the stocks currently included in your selected market universe.</p>
+<div class="sfp-heatmap-info-grid">
+<div class="sfp-heatmap-info-item"><strong><span style="color:var(--green);">●</span> Green — Positive Momentum</strong><p>Sectors with a positive average price change. A stronger reading can help you identify areas showing relative buying interest.</p></div>
+<div class="sfp-heatmap-info-item"><strong><span style="color:var(--red);">●</span> Red — Negative Momentum</strong><p>Sectors with a negative average price change. Use these readings to spot weaker areas of the market.</p></div>
+<div class="sfp-heatmap-info-item"><strong><span style="color:var(--primary);">↗</span> Explore Individual Stocks</strong><p>Click any sector tile to see its constituent stocks, then use the performance rankings to compare sectors.</p></div>
+</div>
+<p style="color:var(--muted);font-size:.73rem;line-height:1.7;margin:1rem 0 0;border-top:1px solid var(--border);padding-top:.8rem;">Trading tip: Use sector strength as context alongside price action, volume, and demand/supply zones—not as a standalone buy or sell signal. Sector readings reflect the stocks available in the current data set.</p>
+</section>
+</div>
+</div>
+<!-- ================= DEMAND & SUPPLY ZONES VIEW ================= -->
+<div id="view-zones" style="display: none;">
+<div class="panel">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.2rem; flex-wrap: wrap; gap: 10px;">
+<div>
+<h3 style="font-size: 1.15rem; font-weight: 700; color: var(--strong-text);">Institutional Demand &amp; Supply Zones</h3>
+<p style="font-size: 0.72rem; color: var(--muted); margin-top: 3px;">Auto-scans past candles to detect unviolated Proximal and Distal levels.</p>
+</div>
+<div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+<button class="filter-btn" onclick="azOpen()">🔔 Auto Zone Alerts</button> <button class="filter-btn" onclick="customPriceOpen()">🔔 Custom Price Alert</button> <button class="filter-btn" onclick="historyOpen()">◷ Alerts History</button>
+<select aria-label="Demand or Supply zones" id="zones-bias-filter" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
+<option value="ALL">Demand &amp; Supply</option>
+<option value="DEMAND">Demand Only</option>
+<option value="SUPPLY">Supply Only</option>
+</select>
+<select aria-label="Zone pattern" id="zones-pattern-filter" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
 <option value="all">All Patterns</option>
 <option value="Drop-Base-Rally">Drop Base Rally (DBR)</option>
 <option value="Drop-Base-Rally-Rally">Drop Base Rally Rally (DBRR)</option>
@@ -1300,131 +1281,122 @@ body{background:radial-gradient(ellipse 70% 45% at 80% -10%,rgba(181,121,31,.105
 <option value="Drop-Rally">Drop Rally (DR)</option>
 <option value="Rally-Drop">Rally Drop (RD)</option>
 </select>
-              <select id="zones-status-filter" aria-label="Fresh or Tested zones" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
-                <option value="all">All Statuses</option>
-                <option value="fresh">Fresh Zones</option>
-                <option value="tested">Tested Zones</option>
-              </select>
-              <select id="zones-cmp-distance" aria-label="Maximum distance from current market price" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
-                <option value="nearest" selected>Nearest Zones (within 2%)</option>
-                <option value="1">Within 1% of CMP</option>
-                <option value="2">Within 2% of CMP</option>
-                <option value="5">Within 5% of CMP</option>
-                <option value="10">Within 10% of CMP</option>
-                <option value="20">Within 20% of CMP</option>
-                <option value="all">All Zones</option>
-              </select>
-              <input type="text" id="zones-search" class="search-box mono" placeholder="🔍 SEARCH SYMBOL..." oninput="renderZonesTable()" style="width: 160px; padding: 0.4rem 0.8rem; font-size: 0.75rem;" />
-              <div class="filter-wrapper" id="tf-buttons-wrapper">
-                <button class="filter-btn" id="tf-btn-15minute" onclick="fetchZones('15minute', this)">15 Min</button>
-                <button class="filter-btn" id="tf-btn-125minute" onclick="fetchZones('125minute', this)">125 Min</button>
-                <button class="filter-btn active" id="tf-btn-day" onclick="fetchZones('day', this)">Daily</button>
-                <button class="filter-btn" id="tf-btn-week" onclick="fetchZones('week', this)">Weekly</button>
-                <button class="filter-btn" id="tf-btn-month" onclick="fetchZones('month', this)">Monthly</button>
-                <button class="filter-btn" id="tf-btn-quarter" onclick="fetchZones('quarter', this)">Quarterly</button>
-                <button class="filter-btn" id="tf-btn-halfyear" onclick="fetchZones('halfyear', this)">Half-Yearly</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="table-container" style="max-height: calc(100vh - 280px); min-height: 400px;">
-            <table>
-              <thead>
-                <tr>
-                  <th>SYMBOL</th>
-                  <th>BIAS</th>
-                  <th>PATTERN</th>
-                  <th>CURRENT PRICE</th>
-                  <th>PROXIMAL LINE</th>
-                  <th>DISTAL LINE</th>
-                  <th>ZONE STATUS</th>
-                  <th>ACTION</th>
-                </tr>
-              </thead>
-              <tbody id="zones-tbody">
-                <tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">Select a timeframe to scan zones...</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </main>
-
-    <!-- Mobile Bottom Navigation Bar -->
-    <nav class="bottom-nav">
-      <button class="bnav-btn active" id="bnav-scr" onclick="sfpNavigate('stocks')"><span class="icon">📊</span><span>Screener</span></button>
-      <button class="bnav-btn" id="bnav-sec" onclick="switchTab('sec')"><span class="icon">🥧</span><span>Sectors</span></button>
-      <button class="bnav-btn" id="bnav-zones" onclick="switchTab('zones')"><span class="icon">🎯</span><span>Zones</span></button>
-      <button class="bnav-btn" id="bnav-watchlist" onclick="switchTab('watchlist')"><span class="icon">⭐</span><span>Watchlist</span></button>
-    </nav>
-  </div>
-
-  <!-- Smart Position Sizing & R:R Calculator Modal -->
-  <div id="rr-calculator-modal" class="sidebar-overlay" style="display: none; align-items: center; justify-content: center; z-index: 2000;">
-    <div class="panel" style="width: 440px; background: var(--sidebar-bg) !important; border: 1px solid var(--primary); position: relative;">
-      <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: var(--glass-border); padding-bottom: 10px; margin-bottom: 15px;">
-        <h3 style="font-size: 0.95rem; color: var(--primary);">🎯 Smart Position Sizing & R:R Calculator</h3>
-        <button onclick="closeRRCalculator()" style="background: transparent; border: none; color: var(--muted); font-size: 1.2rem; cursor: pointer;">✕</button>
-      </div>
-      
-      <div style="display: flex; flex-direction: column; gap: 12px; font-size: 0.8rem;">
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <span style="color: var(--muted);">Symbol & Bias:</span>
-          <div style="display: flex; align-items: center; gap: 6px;">
-            <strong id="calc-symbol" class="mono" style="color: var(--strong-text);">--</strong>
-            <div style="display: flex; gap: 4px;" id="bias-toggle-group">
-              <button class="filter-btn active" id="bias-long-btn" style="padding: 2px 8px; font-size: 0.65rem;" onclick="setTradeBias('DEMAND')">LONG</button>
-              <button class="filter-btn" id="bias-short-btn" style="padding: 2px 8px; font-size: 0.65rem;" onclick="setTradeBias('SUPPLY')">SHORT</button>
-            </div>
-          </div>
-        </div>
-
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <span style="color: var(--muted);">Entry Price ($P_{entry}$):</span>
-          <input type="number" id="calc-entry-input" class="search-box mono" style="width: 140px; padding: 4px 8px; text-align: right;" oninput="recalculateTradeMetrics()" />
-        </div>
-
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <span style="color: var(--muted);">Stop-Loss Points ($P_{sl}$ pts):</span>
-          <input type="number" id="calc-sl-pts" class="search-box mono" value="15" style="width: 140px; padding: 4px 8px; text-align: right;" oninput="recalculateTradeMetrics()" />
-        </div>
-
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <span style="color: var(--muted);">Total Risk Capital ($Risk_{total}$):</span>
-          <input type="number" id="calc-max-risk" class="search-box mono" value="2000" style="width: 140px; padding: 4px 8px; text-align: right;" oninput="recalculateTradeMetrics()" />
-        </div>
-
-        <div style="background: var(--input-bg); padding: 12px; border-radius: 8px; border: var(--glass-border); margin-top: 4px;">
-          <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-            <span style="color: var(--muted);">Calculated Stop-Loss Price:</span>
-            <strong id="calc-sl-price" class="mono val-down">₹0.00</strong>
-          </div>
-          <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-            <span style="color: var(--muted);">Risk Per Share:</span>
-            <strong id="calc-risk-per-share" class="mono" style="color: var(--strong-text);">₹0.00</strong>
-          </div>
-          <div style="display: flex; justify-content: space-between; margin-bottom: 6px; border-top: var(--glass-border); padding-top: 6px;">
-            <span style="color: var(--strong-text); font-weight: 700;">Trade Quantity (Shares):</span>
-            <strong id="calc-qty" class="mono" style="color: var(--primary); font-size: 0.95rem;">0 Shares</strong>
-          </div>
-          <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-            <span style="color: var(--muted);">Total Investment Value:</span>
-            <strong id="calc-total-inv" class="mono" style="color: var(--strong-text);">₹0.00</strong>
-          </div>
-          <div style="display: flex; justify-content: space-between; margin-bottom: 6px; border-top: var(--glass-border); padding-top: 6px;">
-            <span style="color: var(--muted);">Target 1:2 (Reward):</span>
-            <strong id="calc-t2" class="mono val-up">₹0.00</strong>
-          </div>
-          <div style="display: flex; justify-content: space-between;">
-            <span style="color: var(--muted);">Target 1:3 (Reward):</span>
-            <strong id="calc-t3" class="mono val-up">₹0.00</strong>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <style>.mini-actions{display:flex;justify-content:flex-end;gap:6px;margin-top:6px}.mini-actions button,.mini-dialog button{background:var(--input-bg);color:var(--strong-text);border:1px solid var(--border);border-radius:5px;padding:5px 9px;font-size:11px;cursor:pointer}.mini-dialog{position:fixed;inset:0;margin:auto;width:min(96vw,1500px);height:90dvh;max-width:96vw;max-height:94dvh;padding:12px;background:var(--bg);color:var(--strong-text);border:1px solid var(--border);border-radius:12px;overflow:hidden}.mini-dialog::backdrop{background:#000b}.mini-dialog[open]{display:flex;flex-direction:column;gap:8px}.mini-dialog-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}.mini-dialog-body{flex:1;min-height:0;display:flex}.mini-expanded{flex:1;display:flex;flex-direction:column;min-height:0}.mini-expanded .mini-plot{flex:1;height:auto;min-height:0}.mini-expanded .mini-head{font-size:14px;margin-bottom:8px}#mini-grid:not([hidden]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}#mini-tables[hidden]{display:none!important}.mini-card{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:9px;min-width:0}.mini-plot{width:100%;height:220px;position:relative}.mini-card:fullscreen{background:var(--bg);padding:20px}.mini-card:fullscreen .mini-plot{height:calc(100vh - 90px)}.mini-head{display:flex;justify-content:space-between;gap:5px;font-size:11px;color:var(--strong-text)}.mini-meta{font-size:10px;color:var(--muted);min-height:15px}@media(max-width:1100px){#mini-grid:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:550px){#mini-grid:not([hidden]){grid-template-columns:1fr}}</style>
+<select aria-label="Fresh or Tested zones" id="zones-status-filter" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
+<option value="all">All Statuses</option>
+<option value="fresh">Fresh Zones</option>
+<option value="tested">Tested Zones</option>
+</select>
+<select aria-label="Maximum distance from current market price" id="zones-cmp-distance" onchange="renderZonesTable()" style="background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:6px;padding:0.4rem 0.6rem;font-size:0.75rem;cursor:pointer;">
+<option selected="" value="nearest">Nearest Zones (within 2%)</option>
+<option value="1">Within 1% of CMP</option>
+<option value="2">Within 2% of CMP</option>
+<option value="5">Within 5% of CMP</option>
+<option value="10">Within 10% of CMP</option>
+<option value="20">Within 20% of CMP</option>
+<option value="all">All Zones</option>
+</select>
+<input class="search-box mono" id="zones-search" oninput="renderZonesTable()" placeholder="🔍 SEARCH SYMBOL..." style="width: 160px; padding: 0.4rem 0.8rem; font-size: 0.75rem;" type="text"/>
+<div class="filter-wrapper" id="tf-buttons-wrapper">
+<button class="filter-btn" id="tf-btn-15minute" onclick="fetchZones('15minute', this)">15 Min</button>
+<button class="filter-btn" id="tf-btn-125minute" onclick="fetchZones('125minute', this)">125 Min</button>
+<button class="filter-btn active" id="tf-btn-day" onclick="fetchZones('day', this)">Daily</button>
+<button class="filter-btn" id="tf-btn-week" onclick="fetchZones('week', this)">Weekly</button>
+<button class="filter-btn" id="tf-btn-month" onclick="fetchZones('month', this)">Monthly</button>
+<button class="filter-btn" id="tf-btn-quarter" onclick="fetchZones('quarter', this)">Quarterly</button>
+<button class="filter-btn" id="tf-btn-halfyear" onclick="fetchZones('halfyear', this)">Half-Yearly</button>
+</div>
+</div>
+</div>
+<div class="table-container" style="max-height: calc(100vh - 280px); min-height: 400px;">
+<table>
+<thead>
+<tr>
+<th>SYMBOL</th>
+<th>BIAS</th>
+<th>PATTERN</th>
+<th>CURRENT PRICE</th>
+<th>PROXIMAL LINE</th>
+<th>DISTAL LINE</th>
+<th>ZONE STATUS</th>
+<th>ACTION</th>
+</tr>
+</thead>
+<tbody id="zones-tbody">
+<tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">Select a timeframe to scan zones...</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</main>
+<!-- Mobile Bottom Navigation Bar -->
+<nav class="bottom-nav">
+<button class="bnav-btn active" id="bnav-scr" onclick="sfpNavigate('stocks')"><span class="icon">📊</span><span>Screener</span></button>
+<button class="bnav-btn" id="bnav-sec" onclick="switchTab('sec')"><span class="icon">🥧</span><span>Sectors</span></button>
+<button class="bnav-btn" id="bnav-zones" onclick="switchTab('zones')"><span class="icon">🎯</span><span>Zones</span></button>
+<button class="bnav-btn" id="bnav-watchlist" onclick="switchTab('watchlist')"><span class="icon">⭐</span><span>Watchlist</span></button>
+</nav>
+</div>
+<!-- Smart Position Sizing & R:R Calculator Modal -->
+<div class="sidebar-overlay" id="rr-calculator-modal" style="display: none; align-items: center; justify-content: center; z-index: 2000;">
+<div class="panel" style="width: 440px; background: var(--sidebar-bg) !important; border: 1px solid var(--primary); position: relative;">
+<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: var(--glass-border); padding-bottom: 10px; margin-bottom: 15px;">
+<h3 style="font-size: 0.95rem; color: var(--primary);">🎯 Smart Position Sizing &amp; R:R Calculator</h3>
+<button onclick="closeRRCalculator()" style="background: transparent; border: none; color: var(--muted); font-size: 1.2rem; cursor: pointer;">✕</button>
+</div>
+<div style="display: flex; flex-direction: column; gap: 12px; font-size: 0.8rem;">
+<div style="display: flex; justify-content: space-between; align-items: center;">
+<span style="color: var(--muted);">Symbol &amp; Bias:</span>
+<div style="display: flex; align-items: center; gap: 6px;">
+<strong class="mono" id="calc-symbol" style="color: var(--strong-text);">--</strong>
+<div id="bias-toggle-group" style="display: flex; gap: 4px;">
+<button class="filter-btn active" id="bias-long-btn" onclick="setTradeBias('DEMAND')" style="padding: 2px 8px; font-size: 0.65rem;">LONG</button>
+<button class="filter-btn" id="bias-short-btn" onclick="setTradeBias('SUPPLY')" style="padding: 2px 8px; font-size: 0.65rem;">SHORT</button>
+</div>
+</div>
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center;">
+<span style="color: var(--muted);">Entry Price ($P_{entry}$):</span>
+<input class="search-box mono" id="calc-entry-input" oninput="recalculateTradeMetrics()" style="width: 140px; padding: 4px 8px; text-align: right;" type="number"/>
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center;">
+<span style="color: var(--muted);">Stop-Loss Points ($P_{sl}$ pts):</span>
+<input class="search-box mono" id="calc-sl-pts" oninput="recalculateTradeMetrics()" style="width: 140px; padding: 4px 8px; text-align: right;" type="number" value="15"/>
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center;">
+<span style="color: var(--muted);">Total Risk Capital ($Risk_{total}$):</span>
+<input class="search-box mono" id="calc-max-risk" oninput="recalculateTradeMetrics()" style="width: 140px; padding: 4px 8px; text-align: right;" type="number" value="2000"/>
+</div>
+<div style="background: var(--input-bg); padding: 12px; border-radius: 8px; border: var(--glass-border); margin-top: 4px;">
+<div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+<span style="color: var(--muted);">Calculated Stop-Loss Price:</span>
+<strong class="mono val-down" id="calc-sl-price">₹0.00</strong>
+</div>
+<div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+<span style="color: var(--muted);">Risk Per Share:</span>
+<strong class="mono" id="calc-risk-per-share" style="color: var(--strong-text);">₹0.00</strong>
+</div>
+<div style="display: flex; justify-content: space-between; margin-bottom: 6px; border-top: var(--glass-border); padding-top: 6px;">
+<span style="color: var(--strong-text); font-weight: 700;">Trade Quantity (Shares):</span>
+<strong class="mono" id="calc-qty" style="color: var(--primary); font-size: 0.95rem;">0 Shares</strong>
+</div>
+<div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+<span style="color: var(--muted);">Total Investment Value:</span>
+<strong class="mono" id="calc-total-inv" style="color: var(--strong-text);">₹0.00</strong>
+</div>
+<div style="display: flex; justify-content: space-between; margin-bottom: 6px; border-top: var(--glass-border); padding-top: 6px;">
+<span style="color: var(--muted);">Target 1:2 (Reward):</span>
+<strong class="mono val-up" id="calc-t2">₹0.00</strong>
+</div>
+<div style="display: flex; justify-content: space-between;">
+<span style="color: var(--muted);">Target 1:3 (Reward):</span>
+<strong class="mono val-up" id="calc-t3">₹0.00</strong>
+</div>
+</div>
+</div>
+</div>
+</div>
+<style>.mini-actions{display:flex;justify-content:flex-end;gap:6px;margin-top:6px}.mini-actions button,.mini-dialog button{background:var(--input-bg);color:var(--strong-text);border:1px solid var(--border);border-radius:5px;padding:5px 9px;font-size:11px;cursor:pointer}.mini-dialog{position:fixed;inset:0;margin:auto;width:min(96vw,1500px);height:90dvh;max-width:96vw;max-height:94dvh;padding:12px;background:var(--bg);color:var(--strong-text);border:1px solid var(--border);border-radius:12px;overflow:hidden}.mini-dialog::backdrop{background:#000b}.mini-dialog[open]{display:flex;flex-direction:column;gap:8px}.mini-dialog-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}.mini-dialog-body{flex:1;min-height:0;display:flex}.mini-expanded{flex:1;display:flex;flex-direction:column;min-height:0}.mini-expanded .mini-plot{flex:1;height:auto;min-height:0}.mini-expanded .mini-head{font-size:14px;margin-bottom:8px}#mini-grid:not([hidden]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}#mini-tables[hidden]{display:none!important}.mini-card{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:9px;min-width:0}.mini-plot{width:100%;height:220px;position:relative}.mini-card:fullscreen{background:var(--bg);padding:20px}.mini-card:fullscreen .mini-plot{height:calc(100vh - 90px)}.mini-head{display:flex;justify-content:space-between;gap:5px;font-size:11px;color:var(--strong-text)}.mini-meta{font-size:10px;color:var(--muted);min-height:15px}@media(max-width:1100px){#mini-grid:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:550px){#mini-grid:not([hidden]){grid-template-columns:1fr}}</style>
 <script>
 let miniOn=true, miniMovers=[], miniBusy=false, miniEpoch=0;
 
@@ -2661,13 +2633,12 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     document.addEventListener('visibilitychange', () => { if (!document.hidden) sfpFetchMarketPulse(); });
 
 </script>
-<div id="sfp-news-overlay" class="sfp-news-overlay" role="presentation" onclick="if(event.target===this)closeStockNews()">
-  <section class="sfp-news-dialog" role="dialog" aria-modal="true" aria-labelledby="sfp-news-title">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px"><h3 id="sfp-news-title">Stock News</h3><button type="button" class="filter-btn" onclick="closeStockNews()" aria-label="Close news">✕</button></div>
-    <div id="sfp-news-content" aria-live="polite">Loading news...</div>
-  </section>
+<div class="sfp-news-overlay" id="sfp-news-overlay" onclick="if(event.target===this)closeStockNews()" role="presentation">
+<section aria-labelledby="sfp-news-title" aria-modal="true" class="sfp-news-dialog" role="dialog">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px"><h3 id="sfp-news-title">Stock News</h3><button aria-label="Close news" class="filter-btn" onclick="closeStockNews()" type="button">✕</button></div>
+<div aria-live="polite" id="sfp-news-content">Loading news...</div>
+</section>
 </div>
-
 <style>
 .sfp-broker-overlay{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px}
 .sfp-broker-overlay.open{display:flex}
@@ -2679,35 +2650,11 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
 .sfp-broker-message{font-size:12px;color:var(--muted);margin-top:8px;overflow-wrap:anywhere}
 @media(max-width:480px){.sfp-broker-grid{grid-template-columns:1fr}.sfp-broker-dialog{padding:16px}}
 </style>
-<div class="sfp-broker-overlay" id="sfp-broker-overlay" role="dialog" aria-modal="true" aria-label="Connect broker" onclick="if(event.target===this)sfpCloseBroker()">
- <div class="sfp-broker-dialog">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><strong style="font-size:18px;color:var(--primary)">Connect Your Broker</strong><button class="filter-btn" onclick="sfpCloseBroker()" aria-label="Close">✕</button></div>
-  <p class="sfp-broker-message">Proposed workflow only. Connect / Test simulates an individual Kite authorization; no actual broker session or market-data access is created.</p>
-  <div id="sfp-broker-grid" class="sfp-broker-grid">Loading…</div>
-  <p id="sfp-broker-feedback" class="sfp-broker-message" role="status"></p>
- </div>
-</div>
-<script>
-function sfpCloseBroker(){document.getElementById('sfp-broker-overlay').classList.remove('open')}
-async function sfpOpenBroker(){
- document.getElementById('sfp-broker-overlay').classList.add('open');
- const grid=document.getElementById('sfp-broker-grid');grid.textContent='Loading…';
- try{const r=await demoFetch('/api/brokers/status',{credentials:'same-origin'});if(!r.ok)throw Error('Please log in again');const j=await r.json();grid.replaceChildren();
- for(const b of j.brokers){const card=document.createElement('div');card.className='sfp-broker-item';const name=document.createElement('strong');name.textContent=b.name;const state=document.createElement('p');state.className='sfp-broker-message';state.textContent=b.connected?'● Connected':'Not connected';const btn=document.createElement('button');btn.textContent=b.connected?'Disconnect':'Connect / Test';btn.onclick=()=>sfpBrokerAction(b.id,b.connected,btn);card.append(name,state,btn);grid.append(card)}
- }catch(e){grid.textContent=e.message}
-}
-async function sfpBrokerAction(id,connected,btn){
- const feedback=document.getElementById('sfp-broker-feedback');feedback.textContent='';btn.disabled=true;
- try{const url=connected?'/api/brokers/disconnect/'+id:'/api/brokers/connect/'+id;const r=await demoFetch(url,{method:connected?'POST':'GET',credentials:'same-origin',redirect:'manual'});
- if(!connected && (r.type==='opaqueredirect'||r.status>=300&&r.status<400)){window.location.href=url;return}
- const data=await r.json();if(!r.ok)throw Error(data.error||'Connection failed');sfpOpenBroker();
- }catch(e){feedback.textContent=e.message;btn.disabled=false}
-}
-if(new URLSearchParams(location.search).get('broker_connected')){window.addEventListener('load',()=>sfpOpenBroker())}
-</script>
+
+
 <style>
 #za-dialog,#auto-zone-dialog{box-sizing:border-box!important;width:min(94vw,540px)!important;padding:26px!important;background:#101b26!important;color:#e8f0fa!important;border:1px solid #304256!important;border-radius:22px!important;box-shadow:0 24px 90px #0009;font-size:14px;line-height:1.5}#za-dialog::backdrop,#auto-zone-dialog::backdrop{background:#050a12b8;backdrop-filter:blur(5px)}#za-dialog h2,#auto-zone-dialog h2{font-size:23px;margin:0 0 18px;font-weight:750}#za-dialog label,#auto-zone-dialog label{display:block;font-size:13px;color:#aebed0;margin:9px 0}#za-dialog select,#za-dialog input:not([type=checkbox]),#auto-zone-dialog select,#auto-zone-dialog input:not([type=checkbox]){display:block;width:100%;box-sizing:border-box;min-height:44px;margin-top:6px;background:#0a1420;color:#eef5ff;border:1px solid #35475b;border-radius:10px;padding:10px 12px;font-size:14px}#za-dialog input[type=checkbox],#auto-zone-dialog input[type=checkbox]{accent-color:#38bdf8;margin-right:8px}#za-title{padding:14px;background:#172b3b;border:1px solid #304b60;border-radius:12px;font-weight:700;font-size:16px}#za-choices,#az-tfs,#az-bias{padding:10px 14px;background:#142331;border:1px solid #293d50;border-radius:12px}#za-zone-help{font-size:12px;color:#92a6bb}#za-dialog .filter-btn,#auto-zone-dialog .filter-btn{padding:9px 13px;border-radius:9px;min-height:36px;font-size:12px;border:1px solid #344b61;background:#192b3c;color:#e5effa}#za-save,#auto-zone-dialog button[onclick="azSave(true)"]{background:#38bdf8!important;color:#082032!important;font-weight:750;width:100%;margin:12px 0 8px;min-height:44px!important}#za-list{max-height:200px;overflow:auto}#za-list p{padding:10px 12px;background:#142331;border-radius:10px;font-size:12px;overflow-wrap:anywhere}#za-dialog h3{margin-top:20px;font-size:14px}#za-status,#az-status,#za-tg-status,#az-tg-status{font-size:12px;color:#9db3c9;overflow-wrap:anywhere} .alert-connection{padding:12px;background:#142331;border:1px solid #30465b;border-radius:12px;display:flex;flex-wrap:wrap;gap:6px}.alert-connection button:first-child{background:#1678a6!important}.alert-connection[hidden]{display:none!important}
-</style><dialog id="za-dialog" style="margin:auto;width:min(92vw,560px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Zone Alert</h2><button type="button" class="alert-modal-x" aria-label="Close alert popup" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p id="za-title" style="margin:12px 0"></p><div id="za-choices" style="display:grid;gap:10px"></div><p id="za-zone-help" style="margin:12px 0">Other timeframes appear when their scanner results are loaded.</p><label>Trigger<select id="za-trigger" class="universe-dropdown" onchange="zaMode()"><option value="touch">Price enters zone</option><option value="near">Within 1% or inside zone</option><option value="above">Custom price — at or above</option><option value="below">Custom price — at or below</option></select></label><div id="za-custom"><label>Stock symbol<input id="za-symbol" class="search-box" placeholder="BEL"></label><label>Enter your target price (₹)<input id="za-price" class="search-box" placeholder="e.g. 400.50" inputmode="decimal" type="number" min="0.01" step="0.01"></label></div><label>Delivery channel<select id="za-channel" class="universe-dropdown"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button type="button" class="filter-btn" onclick="tgConnect('za')">Connect Telegram</button> <button type="button" class="filter-btn" onclick="tgCheck('za')">Check connection</button> <button type="button" class="filter-btn" onclick="tgTest('za')">Test</button> <button type="button" class="filter-btn" onclick="tgDisconnect('za')">Disconnect</button></div><p id="za-tg-status" role="status"></p><label>WhatsApp number<input id="za-phone" class="search-box" placeholder="+91" type="tel"></label><p style="margin:12px 0"><label><input id="za-consent" type="checkbox"> I consent to alerts on my own account.</label></p><button class="filter-btn" type="button" id="za-save" onclick="zaSave()">Create Alert</button> <p id="za-status" role="status" style="margin:12px 0"></p><div id="za-list" hidden></div></dialog><script>
+</style><dialog id="za-dialog" style="margin:auto;width:min(92vw,560px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Zone Alert</h2><button aria-label="Close alert popup" class="alert-modal-x" onclick="this.closest('dialog').close()" title="Close" type="button">×</button></div><p id="za-title" style="margin:12px 0"></p><div id="za-choices" style="display:grid;gap:10px"></div><p id="za-zone-help" style="margin:12px 0">Other timeframes appear when their scanner results are loaded.</p><label>Trigger<select class="universe-dropdown" id="za-trigger" onchange="zaMode()"><option value="touch">Price enters zone</option><option value="near">Within 1% or inside zone</option><option value="above">Custom price — at or above</option><option value="below">Custom price — at or below</option></select></label><div id="za-custom"><label>Stock symbol<input class="search-box" id="za-symbol" placeholder="BEL"/></label><label>Enter your target price (₹)<input class="search-box" id="za-price" inputmode="decimal" min="0.01" placeholder="e.g. 400.50" step="0.01" type="number"/></label></div><label>Delivery channel<select class="universe-dropdown" id="za-channel"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button class="filter-btn" onclick="tgConnect('za')" type="button">Connect Telegram</button> <button class="filter-btn" onclick="tgCheck('za')" type="button">Check connection</button> <button class="filter-btn" onclick="tgTest('za')" type="button">Test</button> <button class="filter-btn" onclick="tgDisconnect('za')" type="button">Disconnect</button></div><p id="za-tg-status" role="status"></p><label>WhatsApp number<input class="search-box" id="za-phone" placeholder="+91" type="tel"/></label><p style="margin:12px 0"><label><input id="za-consent" type="checkbox"/> I consent to alerts on my own account.</label></p><button class="filter-btn" id="za-save" onclick="zaSave()" type="button">Create Alert</button> <p id="za-status" role="status" style="margin:12px 0"></p><div hidden="" id="za-list"></div></dialog><script>
 const za=id=>document.getElementById('za-'+id); let zaRows=[];
 async function zaReq(data){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);try{const r=await demoFetch('/api/zone-whatsapp',{credentials:'same-origin',signal:controller.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify(data)})});let j;try{j=await r.json()}catch(e){throw Error('Server returned HTTP '+r.status+' — check server logs or log in again');}if(!r.ok)throw Error(j.message||'Request failed: HTTP '+r.status);return j;}catch(e){if(e.name==='AbortError')throw Error('Request timed out. Check My Alerts before retrying.');throw e;}finally{clearTimeout(timer);}}
 async function zaList(){const d=await zaReq();za('list').replaceChildren(...d.alerts.filter(a=>a.status==='armed').map(a=>{const p=document.createElement('p');p.style.margin='8px 0';p.textContent=`${a.symbol} | ${a.tf==='price'?`Target ₹${a.low} (${a.trigger})`:`${a.tf} | ${a.bias} | ${a.low}–${a.high}`} | ${a.status} `;if(a.status==='armed'){const b=document.createElement('button');b.className='filter-btn';b.textContent='Cancel';b.onclick=async()=>{try{await zaReq({cancel:a.id});await zaList()}catch(e){za('status').textContent=e.message}};p.append(b)}return p}));if(!d.configured)za('status').textContent+=(za('status').textContent?' — ':'')+'Notification API or worker not configured';}
@@ -2716,7 +2663,7 @@ function zaMode(){const custom=["above","below"].includes(za("trigger").value);z
 function customPriceOpen(){zaRows=[];za('choices').replaceChildren();za('title').textContent='Custom stock price alert — enter your own target';za('symbol').value='';za('price').value='';za('trigger').value='above';zaMode();za('channel').value='telegram';tgToggle('za');za('consent').checked=false;za('status').textContent='';za('dialog').showModal();tgToggle('za');zaList().catch(e=>za('status').textContent=e.message);}
 async function zaSave(){const btn=document.getElementById('za-save');if(btn.disabled)return;const status=za('status');status.setAttribute('role','status');status.style.color='var(--strong-text)';const trigger=za('trigger').value,phone=za('phone').value.trim(),symbol=za('symbol').value.trim().toUpperCase(),price=Number(za('price').value),zones=[...za('choices').querySelectorAll('input:checked')].map(c=>zaRows[Number(c.value)]);if(za('channel').value==='whatsapp'&&!/^[1-9][0-9]{9,14}$/.test(phone.replace(/[ +()-]/g,''))){status.textContent='Enter a valid WhatsApp mobile number.';return;}if(!za('consent').checked){status.textContent='Please tick alert consent.';return;}if(['above','below'].includes(trigger)?(!symbol||!Number.isFinite(price)||price<=0):!zones.length){status.textContent='Select a zone or enter a valid stock and target price.';return;}btn.disabled=true;btn.textContent='Saving alert…';status.textContent='Saving your alert…';try{const d=await zaReq({zones,symbol,price,phone,channel:za('channel').value,consent:true,trigger});status.textContent=d.message||'Alert saved';try{await zaList();}catch(e){status.textContent=(d.message||'Alert saved')+' — list refresh failed: '+e.message;}}catch(e){status.textContent=e.message;status.style.color='var(--red)';}finally{btn.disabled=false;btn.textContent='Create Alert';}}
 
-</script><dialog id="auto-zone-dialog" style="margin:auto;width:min(92vw,520px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Automatic Zone Alerts</h2><button type="button" class="alert-modal-x" aria-label="Close alert popup" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p style="margin:12px 0">Monitor all F&amp;O stocks automatically during market hours. Only the nearest valid demand and supply zone per stock across selected timeframes is monitored. Wick distance is measured from the distal price; broken zones are excluded based on current price. Maximum 20 accepted or pending alerts per day. Failed deliveries can retry during market hours.</p><div style="display:grid;gap:12px"><div id="az-bias"><label><input type="checkbox" value="DEMAND" checked> Demand</label> <label><input type="checkbox" value="SUPPLY" checked> Supply</label></div><div id="az-tfs" style="display:grid;gap:6px"><label><input type="checkbox" value="day" checked> Daily</label><label><input type="checkbox" value="week" checked> Weekly</label><label><input type="checkbox" value="month"> Monthly</label><label><input type="checkbox" value="quarter" checked> Quarterly</label><label><input type="checkbox" value="halfyear"> Half-yearly</label></div><label>Distance<select id="az-distance" class="universe-dropdown"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select> %</label><label>Reference level<select id="az-edge" class="universe-dropdown"><option value="proximal">Proximal (early alert)</option><option value="distal" selected>Distal / wick</option></select></label><label><input type="checkbox" id="az-tested"> Include tested (1×) zones; fresh always included</label><label>Delivery channel<select id="az-channel" class="universe-dropdown"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button type="button" class="filter-btn" onclick="tgConnect('az')">Connect Telegram</button> <button type="button" class="filter-btn" onclick="tgCheck('az')">Check connection</button> <button type="button" class="filter-btn" onclick="tgTest('az')">Test</button> <button type="button" class="filter-btn" onclick="tgDisconnect('az')">Disconnect</button></div><p id="az-tg-status" role="status"></p><label>WhatsApp number<input id="az-phone" type="tel" class="search-box" placeholder="+91"></label><label><input type="checkbox" id="az-consent"> I consent to alerts on my own account</label><div id="az-status" role="status" aria-live="polite" style="padding:12px;border:1px solid #344b61;border-radius:10px;position:sticky;bottom:0;background:#101b26"></div><div><button type="button" id="az-enable" class="filter-btn" onclick="azSave(true)">Activate / Save</button> <button type="button" id="az-disable" class="filter-btn" onclick="azSave(false)">Disable</button></div></div></dialog>
+</script><dialog id="auto-zone-dialog" style="margin:auto;width:min(92vw,520px);max-height:85vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:var(--glass-border);border-radius:16px;padding:24px"><div class="alert-modal-header"><h2>🔔 Automatic Zone Alerts</h2><button aria-label="Close alert popup" class="alert-modal-x" onclick="this.closest('dialog').close()" title="Close" type="button">×</button></div><p style="margin:12px 0">Monitor all F&amp;O stocks automatically during market hours. Only the nearest valid demand and supply zone per stock across selected timeframes is monitored. Wick distance is measured from the distal price; broken zones are excluded based on current price. Maximum 20 accepted or pending alerts per day. Failed deliveries can retry during market hours.</p><div style="display:grid;gap:12px"><div id="az-bias"><label><input checked="" type="checkbox" value="DEMAND"/> Demand</label> <label><input checked="" type="checkbox" value="SUPPLY"/> Supply</label></div><div id="az-tfs" style="display:grid;gap:6px"><label><input checked="" type="checkbox" value="day"/> Daily</label><label><input checked="" type="checkbox" value="week"/> Weekly</label><label><input type="checkbox" value="month"/> Monthly</label><label><input checked="" type="checkbox" value="quarter"/> Quarterly</label><label><input type="checkbox" value="halfyear"/> Half-yearly</label></div><label>Distance<select class="universe-dropdown" id="az-distance"><option>0.25</option><option>0.5</option><option selected="">1</option><option>2</option></select> %</label><label>Reference level<select class="universe-dropdown" id="az-edge"><option value="proximal">Proximal (early alert)</option><option selected="" value="distal">Distal / wick</option></select></label><label><input id="az-tested" type="checkbox"/> Include tested (1×) zones; fresh always included</label><label>Delivery channel<select class="universe-dropdown" id="az-channel"><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option></select></label><div class="alert-connection"><button class="filter-btn" onclick="tgConnect('az')" type="button">Connect Telegram</button> <button class="filter-btn" onclick="tgCheck('az')" type="button">Check connection</button> <button class="filter-btn" onclick="tgTest('az')" type="button">Test</button> <button class="filter-btn" onclick="tgDisconnect('az')" type="button">Disconnect</button></div><p id="az-tg-status" role="status"></p><label>WhatsApp number<input class="search-box" id="az-phone" placeholder="+91" type="tel"/></label><label><input id="az-consent" type="checkbox"/> I consent to alerts on my own account</label><div aria-live="polite" id="az-status" role="status" style="padding:12px;border:1px solid #344b61;border-radius:10px;position:sticky;bottom:0;background:#101b26"></div><div><button class="filter-btn" id="az-enable" onclick="azSave(true)" type="button">Activate / Save</button> <button class="filter-btn" id="az-disable" onclick="azSave(false)" type="button">Disable</button></div></div></dialog>
 <script>
 const az=id=>document.getElementById('az-'+id);
 async function azRequest(data){const r=await demoFetch('/api/auto-zone-alerts',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000),...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-SFP-Alert':'1'},body:JSON.stringify(data)})});let j;try{j=await r.json()}catch(e){throw Error('Alert service unavailable (HTTP '+r.status+'). Check server and sign in again.')}if(!r.ok)throw Error(j.message||'Request failed');return j;}
@@ -2735,12 +2682,12 @@ async function tgTest(p){try{tgStatus(p,(await tgReq('test')).message)}catch(e){
 async function tgDisconnect(p){try{await tgReq('disconnect');tgStatus(p,'Disconnected — Telegram alerts paused')}catch(e){tgStatus(p,e.message)}}
 function tgToggle(p){const telegram=document.getElementById(p+'-channel').value==='telegram';document.getElementById(p+'-phone').closest('label').style.display=telegram?'none':'';const status=document.getElementById(p+'-tg-status');status.previousElementSibling.hidden=!telegram;status.hidden=!telegram;}
 for(const p of ['za','az']){document.getElementById(p+'-channel').addEventListener('change',()=>tgToggle(p));tgToggle(p);}
-</script><dialog id="history-dialog" style="margin:auto;width:min(94vw,820px);max-height:85vh;overflow:auto;background:#101b26;color:#e8f0fa;border:1px solid #304256;border-radius:20px;padding:24px"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Alerts History</h2><button type="button" class="alert-modal-x" aria-label="Close alerts history" title="Close" onclick="this.closest('dialog').close()">&times;</button></div><p style="opacity:.7;margin:12px 0">Manage saved alerts and review notification attempts.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><select id="history-filter" class="universe-dropdown" onchange="historyRender()"><option value="all">All saved alerts</option><option value="armed">Active</option><option value="accepted">Triggered / accepted</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option><option value="delivery">Notification history</option></select><button class="filter-btn" onclick="historyLoad()">Refresh</button></div><p id="history-status" role="status"></p><div id="history-rows" style="display:grid;gap:10px;margin-top:16px"></div></dialog><script>
+</script><dialog id="history-dialog" style="margin:auto;width:min(94vw,820px);max-height:85vh;overflow:auto;background:#101b26;color:#e8f0fa;border:1px solid #304256;border-radius:20px;padding:24px"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Alerts History</h2><button aria-label="Close alerts history" class="alert-modal-x" onclick="this.closest('dialog').close()" title="Close" type="button">×</button></div><p style="opacity:.7;margin:12px 0">Manage saved alerts and review notification attempts.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><select class="universe-dropdown" id="history-filter" onchange="historyRender()"><option value="all">All saved alerts</option><option value="armed">Active</option><option value="accepted">Triggered / accepted</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option><option value="delivery">Notification history</option></select><button class="filter-btn" onclick="historyLoad()">Refresh</button></div><p id="history-status" role="status"></p><div id="history-rows" style="display:grid;gap:10px;margin-top:16px"></div></dialog><script>
 let historyAlerts=[],historyDeliveries=[];
 function historyOpen(){document.getElementById('history-dialog').showModal();historyLoad();}
 async function historyLoad(){const st=document.getElementById('history-status');st.textContent='Loading…';try{const a=await zaReq();historyAlerts=a.alerts;historyDeliveries=[];historyRender();const r=await demoFetch('/api/alert-history');if(!r.ok)throw Error('Notification history unavailable');historyDeliveries=(await r.json()).deliveries;historyRender();st.textContent='';}catch(e){st.textContent=e.message;}}
 function historyRender(){const f=document.getElementById('history-filter').value,root=document.getElementById('history-rows');root.replaceChildren();const rows=f==='delivery'?historyDeliveries:historyAlerts.filter(a=>f==='all'||a.status===f);for(const a of rows){const card=document.createElement('div');card.style.cssText='border:1px solid #304256;border-radius:12px;padding:14px;display:grid;gap:8px';const head=document.createElement('strong');head.textContent=(a.symbol||'Notification')+' · '+(a.status==='accepted'?'Accepted by provider':a.status==='armed'?'Active':a.status);const detail=document.createElement('div');detail.textContent=f==='delivery'?[a.timestamp,a.channel,a.kind,a.detail].filter(Boolean).join(' | '):a.tf==='price'?`Target ₹${a.low} · ${a.trigger}`:`${a.tf} · ${a.bias} · ₹${a.low}–₹${a.high}`;card.append(head,detail);if(f!=='delivery'&&a.status==='armed'){const b=document.createElement('button');b.className='filter-btn';b.textContent='Cancel alert';b.onclick=async()=>{try{await zaReq({cancel:a.id});await historyLoad()}catch(e){document.getElementById('history-status').textContent=e.message}};card.append(b);}root.append(card);}if(!rows.length)root.textContent='No alerts in this category.';}
-</script><script>demoFetch('/admin/access-status').then(r=>r.json()).then(d=>{if(d.admin)document.getElementById('adminAccessLink').style.display='flex'}).catch(()=>{});</script>
+</script>
 <style id="sfp-complete-theme">
 :root[data-theme="dark"]{color-scheme:dark;--accent-rgb:246,170,42;--surface-alt:#14232c}
 :root[data-theme="light"]{color-scheme:light;--accent-rgb:167,100,10;--surface-alt:#eef3f8}
@@ -2821,8 +2768,8 @@ function historyRender(){const f=document.getElementById('history-filter').value
 (()=>{const ids=['tbody','zones-tbody','pb-tbody','watchlist-tbody'];function labelRows(body){const headers=Array.from(body.closest('table').querySelectorAll('thead th'),h=>h.textContent.trim().replace(/[↕▼↑↓]/g,'').trim());for(const row of body.rows){if(row.cells.length!==headers.length)continue;Array.from(row.cells).forEach((cell,i)=>{if(cell.dataset.mobileLabel!==headers[i])cell.dataset.mobileLabel=headers[i]})}}function init(){for(const id of ids){const body=document.getElementById(id);if(!body)continue;labelRows(body);new MutationObserver(()=>labelRows(body)).observe(body,{childList:true,subtree:true})}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init()})();
 </script>
 <style>.demo-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#382811;color:#ffdb8a;border-bottom:1px solid #966b23;padding:8px 16px;flex-shrink:0;position:relative;z-index:10;font-size:12px}.demo-banner b{font-size:12px;letter-spacing:.5px}.demo-banner span{font-size:11px}.demo-journal{margin:auto;width:min(92vw,640px);max-height:90vh;overflow:auto;background:var(--panel);color:var(--strong-text);border:1px solid var(--primary);border-radius:15px;padding:22px}.demo-journal::backdrop{background:#000b}.demo-journal label{display:grid;gap:5px;font-size:12px}.demo-journal input,.demo-journal select{padding:9px;border:1px solid var(--border);color:var(--strong-text);background:var(--input-bg);border-radius:6px;width:100%}.demo-journal .fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0}.demo-journal table{white-space:normal}.demo-journal td{padding:6px}.demo-banner + main{min-height:0}@media(max-width:600px){.demo-banner{gap:3px;padding:6px 10px}.demo-banner span{font-size:10px}.demo-journal{padding:12px}}</style>
-<form id="demo-logout" method="post" action="/partner-demo/logout" hidden><input name="csrf" value="__DEMO_CSRF__"></form>
-<dialog class="demo-journal" id="demo-journal"><div style="display:flex;justify-content:space-between;gap:10px"><h2>Trading Journal · Demo</h2><button class="filter-btn" onclick="document.getElementById('demo-journal').close()">✕ Close</button></div><p style="margin-top:12px;color:var(--muted)">Fictional equity trades. Entries stay in this browser tab only.</p><form id="demo-journal-form"><div class="fields"><label>Symbol<select id="dj-symbol"></select></label><label>Side<select id="dj-side"><option>Buy</option><option>Sell</option></select></label><label>Entry<input id="dj-entry" type="number" step=".01" min=".01" value="100" required></label><label>Exit<input id="dj-exit" type="number" step=".01" min=".01" value="105" required></label><label>Quantity<input id="dj-qty" type="number" min="1" value="20" required></label><label>Charges (₹)<input id="dj-fees" type="number" min="0" step=".01" value="20" required></label></div><button class="filter-btn active" type="submit">Save example trade</button></form><p id="dj-summary" style="margin:16px 0">Net P/L: ₹0.00</p><table><thead><tr><th>Symbol</th><th>Side</th><th>Net P/L</th></tr></thead><tbody id="dj-rows"></tbody></table></dialog>
+<form action="/partner-demo/logout" hidden="" id="demo-logout" method="post"><input name="csrf" value="__DEMO_CSRF__"/></form>
+<dialog class="demo-journal" id="demo-journal"><div style="display:flex;justify-content:space-between;gap:10px"><h2>Trading Journal · Demo</h2><button class="filter-btn" onclick="document.getElementById('demo-journal').close()">✕ Close</button></div><p style="margin-top:12px;color:var(--muted)">Fictional equity trades. Entries stay in this browser tab only.</p><form id="demo-journal-form"><div class="fields"><label>Symbol<select id="dj-symbol"></select></label><label>Side<select id="dj-side"><option>Buy</option><option>Sell</option></select></label><label>Entry<input id="dj-entry" min=".01" required="" step=".01" type="number" value="100"/></label><label>Exit<input id="dj-exit" min=".01" required="" step=".01" type="number" value="105"/></label><label>Quantity<input id="dj-qty" min="1" required="" type="number" value="20"/></label><label>Charges (₹)<input id="dj-fees" min="0" required="" step=".01" type="number" value="20"/></label></div><button class="filter-btn active" type="submit">Save example trade</button></form><p id="dj-summary" style="margin:16px 0">Net P/L: ₹0.00</p><table><thead><tr><th>Symbol</th><th>Side</th><th>Net P/L</th></tr></thead><tbody id="dj-rows"></tbody></table></dialog>
 <script>
 let djTotal=0;document.getElementById('dj-symbol').innerHTML=demoStocks.map(s=>'<option>'+s.symbol+'</option>').join('');document.getElementById('demo-journal-form').onsubmit=e=>{e.preventDefault();const $=id=>document.getElementById(id),side=$('dj-side').value,net=(+$('dj-exit').value-+$('dj-entry').value)*+$('dj-qty').value*(side==='Buy'?1:-1)-+$('dj-fees').value;djTotal+=net;const row=$('dj-rows').insertRow();[$('dj-symbol').value,side,'₹'+net.toFixed(2)].forEach(v=>row.insertCell().textContent=v);$('dj-summary').textContent='Net P/L: ₹'+djTotal.toFixed(2);};
 // The only genuine network request is the same-origin reviewer session check.
@@ -2832,4 +2779,14 @@ setInterval(demoSessionCheck,30000);setTimeout(()=>location.replace('/partner-de
 document.addEventListener('click',e=>{const a=e.target.closest('a[href]');if(a && /^https?:/i.test(a.getAttribute('href'))){e.preventDefault();e.stopImmediatePropagation();alert('External chart and market links are disabled in this simulated review. Use Market Movers for fictional charts.');}},true);
 // Real notifications, accounts, and payments cannot be used in this sandbox.
 for(const name of ['zoneAlertOpen','customPriceOpen','azOpen','historyOpen','tgConnect','tgTest','tgDisconnect']){if(typeof window[name]==='function')window[name]=()=>alert('Notifications are disabled in partner demo mode.');}
+</script><style>
+#demo-oi{width:min(94vw,1000px);max-height:90vh} #demo-oi .oi-controls{display:flex;gap:10px;flex-wrap:wrap;margin:18px 0;align-items:center} #demo-oi select,#demo-oi button,#demo-help button{padding:8px 12px;border-radius:6px;background:var(--input-bg);color:var(--strong-text);border:1px solid var(--border)} #demo-oi svg{width:100%;height:auto;display:block} #demo-oi .oi-kpis{display:flex;gap:14px;flex-wrap:wrap;margin:12px 0} #demo-oi .oi-kpis span{padding:10px;border:1px solid var(--border);border-radius:8px} #demo-help p{line-height:1.6;margin:14px 0}
+</style>
+<dialog class="demo-journal" id="demo-oi"><div style="display:flex;justify-content:space-between;gap:10px"><h2>Options OI · Simulated</h2><button onclick="this.closest('dialog').close()">✕ Close</button></div><p style="color:var(--muted);margin-top:10px">Fictional index prices and option interest. No exchange feed. Call and put bars use a common scale.</p><div class="oi-controls"><select id="doi-index" onchange="demoOIRender()"><option>NIFTY 50</option><option>BANKNIFTY</option><option>SENSEX</option></select><select id="doi-tf" onchange="demoOIRender()"><option value="5">5 min</option><option value="15">15 min</option><option value="30">30 min</option></select><select id="doi-mode" onchange="demoOIRender()"><option value="change">OI change</option><option value="total">Total OI</option></select><button onclick="demoOIShift()">Next sample</button></div><div class="oi-kpis" id="doi-kpis"></div><div id="doi-chart"></div><p id="doi-detail" style="margin-top:12px;color:var(--muted)">Hover over a bar to inspect the simulated OI.</p></dialog>
+<dialog class="demo-journal" id="demo-help"><div style="display:flex;justify-content:space-between"><h2>AI Support · Demo preview</h2><button onclick="this.closest('dialog').close()">✕ Close</button></div><p>This reviewer preview uses local, predefined help responses; it does not contact a live AI service.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button onclick="demoHelp(0)">D&amp;S zones</button><button onclick="demoHelp(1)">Options OI</button><button onclick="demoHelp(2)">Alerts</button><button onclick="demoHelp(3)">Watchlist</button></div><p aria-live="polite" id="demo-help-answer">Select a topic to explore the support workflow.</p></dialog>
+<script>
+let doiStep=0;
+function demoOIShift(){doiStep++;demoOIRender();}
+function demoOIRender(){const el=id=>document.getElementById(id), idx=el('doi-index').selectedIndex, tf=Number(el('doi-tf').value), total=el('doi-mode').value==='total', base=[24500,52500,80500][idx], rows=Array.from({length:12},(_,i)=>{const k=i+doiStep+idx*3+tf/5, c=Math.round(8500+6400*Math.sin(k*.83)),p=Math.round(9100+7400*Math.cos(k*.67));return {c:total?c+22000+i*900:c,p:total?p+20000+i*1100:p,price:base+Math.round(65*Math.sin(k*.53)+i*4),time:`${String(9+Math.floor((15+i*tf)/60)).padStart(2,'0')}:${String((15+i*tf)%60).padStart(2,'0')}`}}), max=Math.ceil(Math.max(...rows.flatMap(r=>[r.c,r.p]))/5000)*5000, c=rows.at(-1), w=780,h=310, left=65, right=65, top=25, bottom=255, step=(w-left-right)/12;let svg='';for(let j=0;j<=4;j++){const y=bottom-(bottom-top)*j/4;svg+=`<path d="M${left} ${y}H${w-right}" stroke="currentColor" opacity=".13"/><text x="${left-8}" y="${y+4}" text-anchor="end" font-size="11" fill="currentColor">${Math.round(max*j/4).toLocaleString('en-IN')}</text>`}rows.forEach((r,i)=>{let x=left+step*i+7;for(const [v,color,name,off] of [[r.c,'#ef5350','Call',0],[r.p,'#26a69a','Put',step*.35]]){let bh=(bottom-top)*v/max;svg+=`<rect data-tip="${r.time} · ${name} ${total?'total OI':'OI change'} ${v.toLocaleString('en-IN')} · Simulated price ${r.price}" x="${x+off}" y="${bottom-bh}" width="${step*.3}" height="${bh}" fill="${color}" rx="2"><title>${name}: ${v}</title></rect>`}svg+=`<text x="${x+step*.32}" y="${bottom+18}" text-anchor="middle" font-size="10" fill="currentColor">${r.time}</text>`});let path=rows.map((r,i)=>`${i?'L':'M'}${left+(i+.5)*step} ${top+(base+160-r.price)/320*(bottom-top)}`).join(' ');svg+=`<path d="${path}" stroke="#e9b756" stroke-width="2" fill="none" pointer-events="none"/>`;for(let i=0;i<3;i++)svg+=`<text x="${w-right+8}" y="${top+i*(bottom-top)/2+4}" fill="#e9b756" font-size="10">${base+160-i*160}</text>`;el('doi-chart').innerHTML=`<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Simulated call and put interest and index price">${svg}</svg>`;el('doi-kpis').innerHTML=`<span style="color:#ef5350">Call ${c.c.toLocaleString('en-IN')}</span><span style="color:#26a69a">Put ${c.p.toLocaleString('en-IN')}</span><span>${c.p>c.c?'Put':'Call'} higher</span><span style="color:#e9b756">Sample price ${c.price.toLocaleString('en-IN')}</span>`;el('doi-chart').querySelectorAll('[data-tip]').forEach(r=>{r.addEventListener('pointerenter',()=>el('doi-detail').textContent=r.dataset.tip);r.addEventListener('click',()=>el('doi-detail').textContent=r.dataset.tip)})}
+function demoHelp(i){document.getElementById('demo-help-answer').textContent=['Choose a timeframe and proximity filter to inspect fictional demand and supply zones.','Compare call and put OI using the same vertical scale; select an index and interval.','Create a sample price or zone alert. Reviewer mode does not deliver real notifications.','Use the star beside a fictional symbol to add it to your temporary watchlist.'][i];}
 </script></body></html>

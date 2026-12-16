@@ -586,17 +586,6 @@ def journal_api():
         return jsonify(message='Unable to save trade to database. Check server logs.'),500
 
 
-class PartnerDemoAccount(db.Model):
-    __tablename__ = 'partner_demo_account'
-    id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(120), unique=True, nullable=False)
-    password_hash = db.Column(db.String(255), nullable=False)
-    enabled = db.Column(db.Boolean, nullable=False, default=True)
-    expires_at = db.Column(db.DateTime, nullable=False)
-    session_version = db.Column(db.String(64), nullable=False)
-    last_login = db.Column(db.DateTime, nullable=True)
-    login_count = db.Column(db.Integer, nullable=False, default=0)
-
 # Explicit Application Context with Guaranteed Table Creation
 with app.app_context():
     try:
@@ -1064,6 +1053,7 @@ def _fo_sync_loop():
 
 @app.route('/api/fo-universe-status')
 def fo_universe_status():
+    if not is_admin(current_user()): return jsonify(count=len(GLOBAL_MARKET_UNIVERSE))
     return jsonify(count=len(GLOBAL_MARKET_UNIVERSE), next_check=datetime.fromtimestamp(FO_SYNC_RETRY, pytz.timezone('Asia/Kolkata')).isoformat(), **FO_SYNC_STATUS)
 
 
@@ -1369,7 +1359,7 @@ def fetch_live_upstox_quotes(univ_type="FO"):
 def _fetch_equity_quotes(univ_type="FO"):
     global QUOTE_CACHE
     if not UPSTOX_ACCESS_TOKEN or UPSTOX_ACCESS_TOKEN == "YOUR_NEW_TOKEN_HERE":
-        return {"error": "Invalid API Token."}
+        return {"error": "Market data temporarily unavailable."}
     univ_key, target_universe = get_active_universe_list(univ_type)
     cache_entry = QUOTE_CACHE.setdefault(univ_key, {"data": [], "last_updated": 0})
     if time.time() - cache_entry["last_updated"] < 5 and cache_entry["data"]:
@@ -1385,7 +1375,7 @@ def _fetch_equity_quotes(univ_type="FO"):
         url = "https://api.upstox.com/v2/market-quote/quotes"
         try:
             res = HTTP_SESSION.get(url, headers=headers, params={"instrument_key": keys_param}, timeout=8)
-            if res.status_code == 401: return {"error": "Upstox API Token Expired."}
+            if res.status_code == 401: return {"error": "Market data temporarily unavailable."}
             elif res.status_code != 200:
                 app.logger.warning("Upstox quote request failed: HTTP %s", res.status_code)
                 return []
@@ -1500,6 +1490,39 @@ def start_smart_orb_background_thread():
     t.start()
 
 # ================= HIGHER TIMEFRAME AGGREGATION & ZONE SCANNER =================
+def _period_rows(rows,tf):
+    # Equivalent timestamps (including timezone variants) represent one candle.
+    grouped={}
+    for row in rows:
+        try:
+            d=date.fromisoformat(str(row[0])[:10])
+            key=(d.year,d.month) if tf=='month' else (d-timedelta(days=d.weekday()) if tf=='week' else d)
+            o,h,l,c=map(float,row[1:5])
+            if not (len(row)>=6 and 0<l<=min(o,c)<=max(o,c)<=h and math.isfinite(h)): continue
+            grouped[key]=row
+        except (TypeError,ValueError,IndexError): continue
+    return [grouped[k] for k in sorted(grouped)]
+
+
+def _fill_closed_periods(daily,existing,tf,end):
+    # Recover absent weekly/monthly candles only for bounded, populated periods.
+    # Never construct a period from its leading/trailing fragment.
+    groups={}
+    for row in daily:
+        d=_annual_stamp_date(row)
+        key=d.replace(day=1) if tf=='month' else d-timedelta(days=d.weekday())
+        groups.setdefault(key,[]).append(row)
+    calculated=[]
+    for key,group in sorted(groups.items()):
+        finish=_annual_period_end([key.isoformat()],tf)
+        if finish>end or _annual_stamp_date(daily[0])>=key or _annual_stamp_date(daily[-1])<=finish: continue
+        dates=[_annual_stamp_date(r) for r in group]
+        if (dates[0]-key).days>4 or (finish-dates[-1]).days>4: continue
+        if len(group)<(15 if tf=='month' else 3) or any((b-a).days>5 for a,b in zip(dates,dates[1:])): continue
+        calculated.append([key.isoformat(),float(group[0][1]),max(float(r[2]) for r in group),min(float(r[3]) for r in group),float(group[-1][4]),sum(float(r[5] or 0) for r in group)])
+    return _period_rows(calculated+list(existing),tf)
+
+
 def aggregate_candles(candles, timeframe):
     """Build completed calendar quarter/half-year/year candles from Upstox monthly OHLC."""
     if not candles:
@@ -1508,7 +1531,7 @@ def aggregate_candles(candles, timeframe):
     if not period_months:
         return candles
     buckets = {}
-    for c in candles:
+    for c in _period_rows(candles,'month'):
         try:
             stamp = pd.to_datetime(c[0], errors='coerce')
             if pd.isna(stamp):
@@ -1522,7 +1545,7 @@ def aggregate_candles(candles, timeframe):
     today = datetime.now(pytz.timezone('Asia/Kolkata')).date()
     rows = []
     for (year, start_month), entries in sorted(buckets.items()):
-        entries.sort(key=lambda pair: pair[0])
+        entries.sort(key=lambda pair: pair[0].date())
         distinct_months = {int(stamp.month) for stamp, _ in entries}
         if len(distinct_months) != period_months or distinct_months != set(range(start_month, start_month + period_months)):
             continue
@@ -1547,7 +1570,11 @@ def has_strong_exit_confirmation(candles, legout_idx, bias):
     return (c > o and c > float(legout[2])) if bias == 'DEMAND' else (c < o and c < float(legout[3]))
 
 
-def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct=None, *, apply_cmp_filter=True):
+def zone_strong_stop(o,h,l,c,bias,distal,body_min=0.70):
+    return h>l and abs(c-o)/(h-l)>=body_min and ((bias=='DEMAND' and c<o and c<distal) or (bias=='SUPPLY' and c>o and c>distal))
+
+
+def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct=None, *, apply_cmp_filter=True, historical=False):
     """Detect compact 1-2 base zones with one or two confirmed departure candles."""
     zones = []
     if not candles or len(candles) < 2 or current_ltp <= 0:
@@ -1668,7 +1695,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         # when the first candle alone is smaller than the incoming impulse.
         exit_count = 1
         next_idx = first_exit_idx + 1
-        if next_idx < len(m) and m[next_idx]:
+        if (legout['ratio'] < .70 or legout['body'] <= legin['body']) and next_idx < len(m) and m[next_idx]:
             second = m[next_idx]
             same_direction = (second['c'] > second['o']) if up else (second['c'] < second['o'])
             first_break = legout['c'] > base_high if up else legout['c'] < base_low
@@ -1718,15 +1745,15 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
 
         # Count separate retest EVENTS, not every candle that touches the zone.
         test_count, violated, inside_previous = 0, False, False
-        for later in m[legout_idx+1:]:
+        for later in ([] if historical else m[legout_idx+1:]):
             if later is None:
                 continue
             if bias == 'DEMAND':
                 touched = later['l'] <= proximal and later['h'] >= distal
-                violated = later['c'] < distal
+                violated = zone_strong_stop(later['o'],later['h'],later['l'],later['c'],'DEMAND',distal)
             else:
                 touched = later['h'] >= proximal and later['l'] <= distal
-                violated = later['c'] > distal
+                violated = zone_strong_stop(later['o'],later['h'],later['l'],later['c'],'SUPPLY',distal)
             if violated:
                 break
             if touched and not inside_previous:
@@ -1736,10 +1763,6 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             inside_previous = touched
             # Keep counting retests; tested zones remain eligible.
         if violated or test_count > 1:
-            continue
-        if apply_cmp_filter and bias == 'DEMAND' and current_ltp < distal:
-            continue
-        if apply_cmp_filter and bias == 'SUPPLY' and current_ltp > distal:
             continue
         # Retested zones remain visible; status records the number of retest events.
         in_zone = min(proximal, distal) <= current_ltp <= max(proximal, distal)
@@ -1812,15 +1835,15 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                 continue
             # Count all subsequent retests; a CLOSE beyond distal invalidates.
             test_count, violated, inside_previous = 0, False, False
-            for later in m[exit_idx+1:]:
+            for later in ([] if historical else m[exit_idx+1:]):
                 if later is None:
                     continue
                 if direction == 'DEMAND':
                     touched = later['l'] <= proximal and later['h'] >= distal
-                    violated = later['c'] < distal
+                    violated = zone_strong_stop(later['o'],later['h'],later['l'],later['c'],'DEMAND',distal)
                 else:
                     touched = later['h'] >= proximal and later['l'] <= distal
-                    violated = later['c'] > distal
+                    violated = zone_strong_stop(later['o'],later['h'],later['l'],later['c'],'SUPPLY',distal)
                 if violated:
                     break
                 if touched and not inside_previous:
@@ -1828,7 +1851,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                     if test_count >= 2:
                         break  # Second independent touch: permanently exclude this zone
                 inside_previous = touched
-            if violated or test_count > 1 or (apply_cmp_filter and ((direction == 'DEMAND' and current_ltp < distal) or (direction == 'SUPPLY' and current_ltp > distal))):
+            if violated or test_count > 1:
                 continue
             # Retain distinct formations; deduplication below uses candle identity and band.
             # Retested zones remain visible; status records the number of retest events.
@@ -1891,15 +1914,15 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         # CMP proximity belongs in the UI; never erase historical zones here.
         # The optional max_dist_pct parameter is retained for API compatibility.
         test_count, violated, inside_previous = 0, False, False
-        for later in m[outgoing_idx + 1:]:
+        for later in ([] if historical else m[outgoing_idx + 1:]):
             if later is None:
                 continue
             if bias == 'DEMAND':
                 touched = later['l'] <= proximal and later['h'] >= distal
-                violated = later['c'] < distal
+                violated = zone_strong_stop(later['o'],later['h'],later['l'],later['c'],'DEMAND',distal)
             else:
                 touched = later['h'] >= proximal and later['l'] <= distal
-                violated = later['c'] > distal
+                violated = zone_strong_stop(later['o'],later['h'],later['l'],later['c'],'SUPPLY',distal)
             if violated:
                 break
             if touched and not inside_previous:
@@ -1909,10 +1932,6 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             inside_previous = touched
             # Keep counting retests; tested zones remain eligible.
         if violated or test_count > 1:
-            continue
-        if apply_cmp_filter and bias == 'DEMAND' and current_ltp < distal:
-            continue
-        if apply_cmp_filter and bias == 'SUPPLY' and current_ltp > distal:
             continue
         # Retested zones remain visible; status records the number of retest events.
         in_zone = min(proximal, distal) <= current_ltp <= max(proximal, distal)
@@ -1945,88 +1964,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             'exitCandleClose': outgoing['c'],
             'zoneBoundarySource': 'SECOND_CANDLE_ONLY'
         })
-    # Base-free continuation origins: strong same-direction departure.
-    # Both bodies >=70%; departure body at least twice origin body.
-    # Separate continuation pattern; zero compact base candles.
-    for incoming_idx in range(len(m) - 1):
-        outgoing_idx = incoming_idx + 1
-        incoming, outgoing = m[incoming_idx], m[outgoing_idx]
-        if not incoming or not outgoing:
-            continue
-        if not (round(100 * incoming['ratio']) >= 70 and
-                round(100 * outgoing['ratio']) >= 70 and
-                outgoing['body'] >= 2 * incoming['body']):
-            continue
-        if incoming['c'] < incoming['o'] and outgoing['c'] < outgoing['o']:
-            bias, pattern = 'SUPPLY', 'Strong Drop Origin'
-            proximal = incoming['c']
-            distal = incoming['h']
-            if outgoing['c'] >= incoming['l'] or proximal >= distal:
-                continue
-        else:
-            continue
-
-        risk = abs(proximal - distal)
-        if risk <= 0:
-            continue
-        distance_pct = round(max(min(proximal,distal)-current_ltp, current_ltp-max(proximal,distal), 0)/current_ltp*100, 2)
-        # CMP proximity belongs in the UI; never erase historical zones here.
-        # The optional max_dist_pct parameter is retained for API compatibility.
-        test_count, violated, inside_previous = 0, False, False
-        for later in m[outgoing_idx + 1:]:
-            if later is None:
-                continue
-            if bias == 'DEMAND':
-                touched = later['l'] <= proximal and later['h'] >= distal
-                violated = later['c'] < distal
-            else:
-                touched = later['h'] >= proximal and later['l'] <= distal
-                violated = later['c'] > distal
-            if violated:
-                break
-            if touched and not inside_previous:
-                test_count += 1
-                if test_count >= 2:
-                    break  # Second independent touch: permanently exclude this zone
-            inside_previous = touched
-            # Keep counting retests; tested zones remain eligible.
-        if violated or test_count > 1:
-            continue
-        if apply_cmp_filter and bias == 'DEMAND' and current_ltp < distal:
-            continue
-        if apply_cmp_filter and bias == 'SUPPLY' and current_ltp > distal:
-            continue
-        # Retested zones remain visible; status records the number of retest events.
-        in_zone = min(proximal, distal) <= current_ltp <= max(proximal, distal)
-        status = ('🎯 In Zone · ' if in_zone else '') + ('Untested (Fresh)' if test_count == 0 else f'Tested ({test_count}x)')
-        zones.append({
-            'pattern': pattern, 'bias': bias, 'proximal': round(proximal, 2),
-            'distal': round(distal, 2), 'entry': round(proximal, 2),
-            'stopLoss': round(distal, 2), 'risk': round(risk, 2),
-            'riskPct': round(risk/current_ltp*100, 2),
-            'target1R2': round(proximal+2*risk if bias == 'DEMAND' else proximal-2*risk, 2),
-            'target1R3': round(proximal+3*risk if bias == 'DEMAND' else proximal-3*risk, 2),
-            'status': status, 'testCount': test_count, 'distancePct': distance_pct,
-            'multiplier': round(outgoing['body']/max(incoming['body'], 0.01), 2),
-            'strongZone': True,
-            'followupConfirmed': has_strong_exit_confirmation(candles, outgoing_idx, bias),
-            'tvUrl': f'https://www.tradingview.com/chart/?symbol=NSE:{symbol}',
-            'brokerUrl': f'https://groww.in/stocks/{symbol.lower()}',
-            'timeframe': tf.upper(), 'baseCandles': 0,
-            # Continuation boundaries come from the origin candle.
-            'zoneCandleDate': str(candles[incoming_idx][0]),
-            'zoneCandleOpen': incoming['o'],
-            'zoneCandleHigh': incoming['h'],
-            'zoneCandleLow': incoming['l'],
-            'zoneCandleClose': incoming['c'],
-            'incomingCandleDate': str(candles[incoming_idx][0]),
-            'exitCandleDate': str(candles[outgoing_idx][0]),
-            'exitCandleOpen': outgoing['o'],
-            'exitCandleHigh': outgoing['h'],
-            'exitCandleLow': outgoing['l'],
-            'exitCandleClose': outgoing['c'],
-            'zoneBoundarySource': 'CONTINUATION_ORIGIN'
-        })
+    # Same-direction base-free impulses are not approved demand/supply patterns.
     # Diagnostic trace of price structures for one symbol/timeframe. This never changes
     # eligibility, and is deliberately not persisted or exposed to anonymous users.
     if os.getenv('SFP_ZONE_DEBUG_SYMBOL', '').upper() == symbol.upper():
@@ -2068,7 +2006,7 @@ _ZONE_LONG_TFS = frozenset(('day','week','month','quarter','halfyear','year'))
 def _zone_period_marker(tf, stamp):
     now = datetime.fromtimestamp(float(stamp), _ZONE_IST)
     today = now.date()
-    closed = (now.hour, now.minute) >= (15,30)
+    closed = (now.hour, now.minute) >= (15,32)
     if tf == 'day':
         day = today if closed else today-timedelta(days=1)
         while day.weekday() >= 5:
@@ -2091,6 +2029,17 @@ def _zone_snapshot_fresh(tf, stamp, now=None):
         return False
     if tf in _ZONE_LONG_TFS:
         return now-stamp < 48*3600 and _zone_period_marker(tf, stamp) == _zone_period_marker(tf, now)
+    if tf in ('5minute','15minute','125minute'):
+        minutes=int(tf[:-6])
+        def slot(t):
+            d=datetime.fromtimestamp(t,_ZONE_IST)
+            day=d.date(); elapsed=d.hour*60+d.minute-555-2
+            if d.weekday()>=5 or elapsed<0:
+                day-=timedelta(days=1)
+                while day.weekday()>=5: day-=timedelta(days=1)
+                elapsed=375
+            return (day,max(0,min(375,elapsed))//minutes)
+        return slot(stamp)==slot(now) and now-stamp<72*3600
     return now-stamp < 600
 
 def _zone_epoch(updated):
@@ -2234,7 +2183,7 @@ def fetch_zone_intraday(instrument_key, interval):
     with lock:
         with CANDLE_CACHE_LOCK:
             entry = CANDLE_CACHE.get(key)
-            raw = entry['candles'] if entry and time.time()-entry['ts'] < entry.get('ttl',300) else None
+            raw = entry['candles'] if entry and time.time()-entry['ts'] < entry.get('ttl',300) and _zone_snapshot_fresh(f'{unit}minute',entry['ts']) else None
         if raw is None:
             today = datetime.now(_ZONE_IST).date()
             base = 'https://api.upstox.com/v3/historical-candle/'
@@ -2279,8 +2228,21 @@ def fetch_zone_intraday(instrument_key, interval):
                 ttl = 300
             raw = completed_zone_intraday(rows, unit)
             raw = list({str(c[0]):c for c in raw}.values())
+            now_ist=datetime.now(_ZONE_IST)
+            elapsed=now_ist.hour*60+now_ist.minute-555
+            if now_ist.weekday()<5 and elapsed>=0:
+                # Allow ~2 minutes for the provider to publish a newly closed bar.
+                expected=min(375,max(0,elapsed-2))//unit*unit-unit
+                if expected>=0:
+                    start=now_ist.replace(hour=9,minute=15,second=0,microsecond=0)+timedelta(minutes=expected)
+                    def at_expected(c):
+                        try:
+                            ts=pd.Timestamp(c[0]); ts=ts.tz_localize('Asia/Kolkata') if ts.tzinfo is None else ts.tz_convert('Asia/Kolkata')
+                            return ts>=start
+                        except Exception: return False
+                    if not any(at_expected(c) for c in raw): ttl=30
             with CANDLE_CACHE_LOCK:
-                CANDLE_CACHE[key] = {'candles':raw,'ts':time.time(),'ttl':ttl}
+                CANDLE_CACHE[key] = {'candles':raw,'ts':time.time(),'ttl':ttl,'verified':ttl==300}
     if unit == 15: return sorted(raw,key=lambda c:str(c[0]))
     buckets = {}
     for c in raw:
@@ -2296,6 +2258,15 @@ def fetch_zone_intraday(instrument_key, interval):
     return completed_zone_intraday(result,125)
 
 
+def _sfp_history_has_latest_daily(rows, now=None):
+    now = now or datetime.now(_ZONE_IST)
+    expected = now.date() if (now.hour,now.minute)>=(15,32) else now.date()-timedelta(days=1)
+    while expected.weekday()>=5: expected-=timedelta(days=1)
+    try:
+        return bool(rows) and max(pd.Timestamp(r[0]).date() for r in rows if len(r)>=6)>=expected
+    except (ValueError,TypeError,IndexError): return False
+
+
 def fetch_historical_candles(instrument_key, interval):
     if interval in ('15minute','125minute'):
         return fetch_zone_intraday(instrument_key, interval)
@@ -2308,7 +2279,7 @@ def fetch_historical_candles(instrument_key, interval):
             entry = CANDLE_CACHE.get(key)
             now = time.time()
             if entry and now < entry.get('retry_after',0): return entry['candles']
-            return entry['candles'] if entry and (_zone_snapshot_fresh(api_interval,entry['ts'],now) if api_interval in _ZONE_LONG_TFS else now-entry['ts'] < HISTORY_CACHE_SECONDS) else None
+            return entry['candles'] if entry and (api_interval!='day' or _sfp_history_has_latest_daily(entry['candles'])) and (_zone_snapshot_fresh(api_interval,entry['ts'],now) if api_interval in _ZONE_LONG_TFS else now-entry['ts'] < HISTORY_CACHE_SECONDS) else None
     cached = memory_get(derived_key)
     if cached is not None:
         return cached
@@ -2320,6 +2291,7 @@ def fetch_historical_candles(instrument_key, interval):
         if raw is None:
             stored, updated_at = _read_stored_candles(raw_key)
             fresh = bool(stored) and updated_at is not None and (_zone_snapshot_fresh(api_interval,_zone_epoch(updated_at)) if api_interval in _ZONE_LONG_TFS else time.time()-_zone_epoch(updated_at) < HISTORY_CACHE_SECONDS)
+            if fresh and api_interval=='day' and not _sfp_history_has_latest_daily(stored): fresh=False
             if fresh:
                 raw = stored
             else:
@@ -2377,7 +2349,8 @@ def fetch_historical_candles(instrument_key, interval):
                     by_stamp={str(c[0]):c for c in (stored or []) if isinstance(c, (list, tuple)) and len(c)>=6}
                     by_stamp.update({str(c[0]):c for c in downloaded if isinstance(c, (list, tuple)) and len(c)>=6})
                     raw=[by_stamp[k] for k in sorted(by_stamp) if k[:10]>=oldest.isoformat()]
-                    if raw: _save_stored_candles(raw_key,raw,updated_at=datetime.fromtimestamp(history_started,timezone.utc).replace(tzinfo=None))
+                    if api_interval=='day' and not _sfp_history_has_latest_daily(raw): refresh_failed=True
+                    if raw and not refresh_failed: _save_stored_candles(raw_key,raw,updated_at=datetime.fromtimestamp(history_started,timezone.utc).replace(tzinfo=None))
                 else:
                     refresh_failed = True
                     raw=stored if stored is not None else []
@@ -3374,6 +3347,11 @@ def broker_status():
     user = current_user()
     if not user: return jsonify(error='Login required'), 401
     records = {r.broker:r for r in BrokerConnection.query.filter_by(user_id=user.id).all()}
+    if not is_admin(user):
+        options=[dict(id=k,name=v,connected=k in records,oauth_configured=False) for k,v in BROKER_NAMES.items() if k!='upstox']
+        if 'upstox' in records:
+            options.append(dict(id='linked',name='Linked brokerage account',connected=True,oauth_configured=False))
+        return jsonify(brokers=options)
     return jsonify(brokers=[{'id':k,'name':v,'connected':k in records,
         'oauth_configured': bool(os.getenv('UPSTOX_CLIENT_ID') and os.getenv('UPSTOX_CLIENT_SECRET') and os.getenv('UPSTOX_REDIRECT_URI') and os.getenv('BROKER_TOKEN_ENCRYPTION_KEY')) if k=='upstox' else False}
         for k,v in BROKER_NAMES.items()])
@@ -3432,10 +3410,11 @@ def upstox_broker_callback():
 def broker_disconnect(broker):
     user=current_user()
     if not user: return jsonify(error='Login required'),401
+    if broker=='linked': broker='upstox'
     if broker not in BROKER_NAMES: return jsonify(error='Unknown broker'),404
     BrokerConnection.query.filter_by(user_id=user.id,broker=broker).delete()
     db.session.commit()
-    return jsonify(status='disconnected',broker=broker)
+    return jsonify(status='disconnected',broker='linked' if broker=='upstox' else broker)
 
 @app.route("/terminal")
 def terminal_app():
@@ -3537,6 +3516,26 @@ def unify_secondary_page_theme(response):
     return response
 
 @app.after_request
+def _public_feed_response(response):
+    if not request.path.startswith('/api/') or not response.is_json or response.is_streamed or response.direct_passthrough:
+        return response
+    raw=response.get_data()
+    secret=UPSTOX_ACCESS_TOKEN
+    if not re.search(rb'upstox|UDAPI[0-9]+|bearer |access_token|api_secret|client_secret',raw,re.I) and not (secret and secret.encode() in raw):
+        return response
+    if request.path.startswith('/api/brokers/') and is_admin(current_user()) and response.status_code<400:
+        return response
+    def scrub(x):
+        if isinstance(x,list): return [scrub(t) for t in x]
+        if isinstance(x,dict): return {k:scrub(v) for k,v in x.items() if not re.search(r'upstox|access_token|api_secret|client_secret',k,re.I)}
+        if isinstance(x,str) and ((secret and secret in x) or re.search(r'upstox|UDAPI[0-9]+|bearer |access_token|client_secret|api_secret',x,re.I)):
+            return '' if x.startswith(('http://','https://')) else 'Market data unavailable'
+        return x
+    response.set_data(app.json.dumps(scrub(response.get_json())))
+    return response
+
+
+@app.after_request
 def prevent_auth_page_caching(response):
     # Avoid restoring a previous account or login screen from mobile browser cache.
     if request.path in ('/login', '/signup', '/logout', '/account', '/admin', '/terminal', '/checkout', '/') or request.path.startswith(('/account/', '/admin/')):
@@ -3549,14 +3548,6 @@ def prevent_auth_page_caching(response):
 @app.before_request
 def restrict_private_access():
     path = request.path
-    if path in PARTNER_DEMO_PATHS:
-        return None  # Dedicated routes validate reviewer sessions independently.
-    if session.get('partner_demo_id'):
-        if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/sitemap.xml', '/robots.txt', '/favicon.png', '/terms', '/privacy', '/refund-policy'):
-            return None
-        if path.startswith('/api/'):
-            return jsonify(message='Live APIs are unavailable to demo reviewers'), 403
-        return redirect(url_for('partner_demo_page'))
     if path in ('/', '/plans', '/landing-hero.png', '/healthz', '/logout', '/sitemap.xml', '/robots.txt', '/favicon.png', '/terms', '/privacy', '/refund-policy'):
         return None
     if path in ('/account','/account/profile','/account/subscription','/account/billing') and is_admin(current_user()):
@@ -3637,7 +3628,7 @@ def admin_console():
     payments = Payment.query.order_by(Payment.created_at.desc()).all()
     active_ids = {r.user_id for r in DeviceLogin.query.filter(DeviceLogin.revoked == False, DeviceLogin.expires_at > datetime.utcnow()).all()}
     paid = [p for p in payments if p.status in ('paid','captured','success')]
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a href="/admin/fo-sync">F&amp;O Sync</a><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Partner Demo','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p><a class="btn secondary" href="/admin/database-health">Database Health &amp; Recovery</a></p><p>Upstox token: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Administrator Console</title>{{css|safe}}</head><body><aside class="admin-side"><a href="/admin/fo-sync">F&amp;O Sync</a><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><header class="top"><a class="logo" href="/admin">STOCKFINDER <b>PRO</b></a><a href="/logout">Logout</a></header><span class="tag">ADMINISTRATOR · OWNER</span><h1>Administrator Console</h1><p>{{user.email}} · Lifetime access · No subscription required</p><div class="actions"><a class="btn" href="/terminal">Open Screener</a><a class="btn secondary" href="/admin/access">Invite & Access Management</a><a class="btn secondary" href="/admin/login-activity">User Login Activity</a><a class="btn secondary" href="/settings">Account Settings</a></div><div class="grid">{% for label,value in metrics %}<section class="card"><div class="label">{{label}}</div><div class="value">{{value}}</div></section>{% endfor %}</div><section class="card" id="users"><h2>User Management</h2><div class="table-wrap"><table><tr><th>Email</th><th>Role</th><th>Access</th><th>Valid session</th><th>Registered (UTC)</th><th>Plan</th><th>Expiry (IST)</th><th>Subscription status</th></tr>{% for u in users %}<tr><td>{{u.email}}</td><td>{{'Owner' if admin(u) else 'User'}}</td><td>{{'Allowed' if allowed(u.email) else 'Restricted'}}</td><td>{{'Yes' if u.id in active_ids else 'No'}}</td><td>{{u.created_at}}</td>{% set sub=sub_map.get(u.id) %}<td>{{sub.plan|title if sub else '—'}}</td><td>{{ist(sub.expires_at) if sub else '—'}}</td><td>{{'Lifetime' if admin(u) else ('Active' if sub.expires_at>now else 'Expired') if sub else 'Not subscribed'}}</td></tr>{% endfor %}</table></div></section><section class="card" id="subscriptions"><h2>All subscriptions</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Expiry (IST)</th><th>Status</th></tr>{% for r in subs %}<tr><td>{{email_map.get(r.user_id,r.user_id)}}</td><td>{{r.plan}}</td><td>{{ist(r.expires_at)}}</td><td>{{"Active" if r.expires_at>now else "Expired"}}</td></tr>{% else %}<tr><td colspan="4">No paid subscriptions</td></tr>{% endfor %}</table></div></section><section class="card" id="payments"><h2>Payment history</h2><div class="table-wrap"><table><tr><th>Email</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date (IST)</th></tr>{% for p in payments %}<tr><td>{{email_map.get(p.user_id,p.user_id)}}</td><td>{{p.plan}}</td><td>₹{{'%.2f'|format(p.amount_paise/100)}}</td><td>{{p.status}}</td><td>{{ist(p.created_at)}}</td></tr>{% else %}<tr><td colspan="5">No payments</td></tr>{% endfor %}</table></div></section><section class="card" id="system"><h2>System configuration</h2><p><a class="btn secondary" href="/admin/database-health">Database Health &amp; Recovery</a></p><p>Market feed: {{'Configured' if token else 'Missing'}} (connectivity not tested)</p><p>Resend: {{'Configured' if resend else 'Missing'}} · Telegram: {{'Configured' if telegram else 'Missing'}} (connectivity not tested)</p><p>Registration: {{'Public' if public else 'Invite only'}} · Payments: {{'Enabled' if pay else 'Disabled'}}</p><a href="/admin/access">Manage access settings</a></section></main><script>(function(){function view(){const ids=['users','subscriptions','payments','system'];const id=location.hash.slice(1);const selected=ids.includes(id);const grid=document.querySelector('main.wrap > .grid');if(!grid)return;grid.hidden=selected;grid.style.display=selected?'none':'';ids.forEach(k=>{const e=document.getElementById(k);if(e)e.hidden=selected&&k!==id});document.querySelectorAll('.admin-side nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='/admin'+(selected?'#'+id:'')));}addEventListener('hashchange',view);view()})();</script></body></html>''',css=ADMIN_CSS,user=user,users=users,admin=is_admin,allowed=email_allowed,active_ids=active_ids,subs=subs,sub_map=sub_map,email_map=email_map,now=now,ist=lambda d:d.replace(tzinfo=timezone.utc).astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y %H:%M") if d else "—",payments=payments,token=bool(UPSTOX_ACCESS_TOKEN),resend=bool(os.getenv("RESEND_API_KEY") and os.getenv("RESEND_FROM_EMAIL")),telegram=tg_ready(),public=access_setting('public'),pay=access_setting('payments'),metrics=[('Registered users',len(users)),('Today’s logins (IST)',LoginActivity.query.filter(LoginActivity.login_at >= datetime.now(pytz.timezone('Asia/Kolkata')).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)).count()),('Users with valid sessions',len(active_ids)),('Active subscriptions',active_count),('Expired subscriptions',len(subs)-active_count),('Recorded paid revenue','₹{:,.2f}'.format(sum(p.amount_paise for p in paid)/100))])
 
 
 def end_login_session(rec, reason):
@@ -3688,7 +3679,7 @@ def admin_login_activity():
         return app.response_class(out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=login_activity.csv','Cache-Control':'no-store'})
     return render_template_string(LOGIN_ACTIVITY_HTML,css=ADMIN_CSS,rows=rows,day=selected,csrf=session['activity_csrf'],counts={r['email']:sum(x['email']==r['email'] and x['login']!='Not recorded' for x in rows) for r in rows})
 
-LOGIN_ACTIVITY_HTML = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login Activity</title>{{css|safe}}<style>.table-wrap{overflow:auto}td{max-width:320px;overflow-wrap:anywhere}table{width:100%}form{margin:12px 0}</style></head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Partner Demo','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>User Login Activity</h1><p>All times IST. Valid session does not mean currently online. Last request updates at most once per minute. Older sessions have no recorded login time.</p><form method="get"><label>Login date <input type="date" name="day" value="{{day}}"></label><button class="btn">Filter</button> <a href="/admin/login-activity">Clear</a> · <a href="{{url_for('admin_login_activity',day=day,format='csv')}}">Download CSV</a></form><section class="card"><h2>Sessions ({{rows|length}})</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Login (IST)</th><th>Last request</th><th>Logout / revoked</th><th>Device / browser</th><th>IP address</th><th>Status</th><th>Recorded logins in view</th><th>Action</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.email}}</td><td>{{r.login}}</td><td>{{r.seen}}</td><td>{{r.end}} {{r.reason}}</td><td>{{r.device}}</td><td>{{r.ip}}</td><td>{{r.status}}</td><td>{{counts[r.email]}}</td><td>{% if r.can_revoke %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="session_id" value="{{r.id}}"><button class="btn secondary">Force logout</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="9">No sessions found</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>"""
+LOGIN_ACTIVITY_HTML = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login Activity</title>{{css|safe}}<style>.table-wrap{overflow:auto}td{max-width:320px;overflow-wrap:anywhere}table{width:100%}form{margin:12px 0}</style></head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>User Login Activity</h1><p>All times IST. Valid session does not mean currently online. Last request updates at most once per minute. Older sessions have no recorded login time.</p><form method="get"><label>Login date <input type="date" name="day" value="{{day}}"></label><button class="btn">Filter</button> <a href="/admin/login-activity">Clear</a> · <a href="{{url_for('admin_login_activity',day=day,format='csv')}}">Download CSV</a></form><section class="card"><h2>Sessions ({{rows|length}})</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Login (IST)</th><th>Last request</th><th>Logout / revoked</th><th>Device / browser</th><th>IP address</th><th>Status</th><th>Recorded logins in view</th><th>Action</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.email}}</td><td>{{r.login}}</td><td>{{r.seen}}</td><td>{{r.end}} {{r.reason}}</td><td>{{r.device}}</td><td>{{r.ip}}</td><td>{{r.status}}</td><td>{{counts[r.email]}}</td><td>{% if r.can_revoke %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="session_id" value="{{r.id}}"><button class="btn secondary">Force logout</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="9">No sessions found</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>"""
 
 @app.route('/admin/access-status')
 def access_status():
@@ -3727,7 +3718,7 @@ def manage_access():
         return redirect(url_for('manage_access'))
     emails = {e: True for e in INITIAL_INVITES}
     emails.update({r.email:r.allowed for r in InviteEmail.query.all()})
-    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Partner Demo','/admin/demo-accounts'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section></main></body></html>''', css=ADMIN_CSS, csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
+    return render_template_string('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Management</title>{{css|safe}}</head><body><aside class="admin-side"><a class="logo" href="/admin"><span class="mark">⌕</span>stockfinder<em>pro</em><span class="sub">TRADING SCREENER &amp; ZONE ANALYSIS</span></a><small>ADMINISTRATOR / OWNER</small><nav>{% for label,href in [('Dashboard','/admin'),('User Management','/admin#users'),('Login Activity','/admin/login-activity'),('Access Management','/admin/access'),('Subscriptions','/admin#subscriptions'),('Payments','/admin#payments'),('System Health','/admin#system'),('Account Settings','/settings'),('Open Screener','/terminal'),('Logout','/logout')] %}<a href="{{href}}" {% if request.path == href %}class="active"{% endif %}>{{ {'Dashboard':'◈','User Management':'👥','Login Activity':'◷','Access Management':'🔐','Subscriptions':'▤','Payments':'₹','System Health':'⚙','Account Settings':'⚙','Open Screener':'📊','Logout':'↪'}.get(label,'') }} &nbsp; {{label}}</a>{% endfor %}</nav></aside><main class="wrap"><a href="/admin">← Administrator Console</a><h1>Access Management</h1><p>Private beta. Enable public access or payments only after permission is confirmed.</p><section>{% for key,label,enabled in settings %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="{{key}}"><label>{{label}} <select name="enabled"><option value="0" {% if not enabled %}selected{% endif %}>Disabled</option><option value="1" {% if enabled %}selected{% endif %}>Enabled</option></select></label><button>Save</button></form><br>{% endfor %}</section><section><h2>Approve email</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="email" name="email" required><button name="action" value="add">Grant access</button></form></section><section><h2>Approved users</h2>{% for email,allowed in emails|dictsort %}<p>{{email}} — {{'Allowed' if allowed else 'Removed'}} <form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="email" value="{{email}}"><button name="action" value="{{'remove' if allowed else 'add'}}">{{'Remove' if allowed else 'Restore'}}</button></form></p>{% endfor %}</section></main></body></html>''', css=ADMIN_CSS, csrf=session['access_csrf'], emails=emails, settings=[('public','Public registration',access_setting('public')),('payments','Payments',access_setting('payments'))])
 
 @app.before_request
 def protect_market_apis():
@@ -3750,6 +3741,10 @@ def protect_market_apis():
         "/api/zone-debug"
     }:
         return None
+
+    if (path in ('/api/zone-debug','/api/zone-regression','/api/brokers/connect/upstox','/api/brokers/callback/upstox')
+            and not is_admin(current_user())):
+        return jsonify(error='Not available'),404
 
     if not active_subscription(current_user()):
         return jsonify({
@@ -3955,7 +3950,7 @@ def get_smart_orb():
     except Exception:
         return jsonify({"status": "success", "data": []})
 
-ZONE_ALGORITHM_VERSION = 'v29_multi_exit_near_cmp'
+ZONE_ALGORITHM_VERSION = 'v32_approved_patterns'
 
 def _zone_store_key(univ_key, tf):
     suffix = ''
@@ -3974,15 +3969,15 @@ ZONE_JOB_TTL = 600
 # Scans run before the user clicks; requests serve stored results immediately.
 # Prewarm is opt-in on local Windows, so it does not spawn per Gunicorn worker.
 PRECOMPUTE_UNIVERSES = tuple(x.strip().upper() for x in os.getenv('SFP_PRECOMPUTE_UNIVERSES', 'FO').split(',') if x.strip())
-PRECOMPUTE_TIMEFRAMES = ('day', 'week', 'month', 'quarter', 'halfyear', '15minute', '125minute')
-PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '21600'))
+PRECOMPUTE_TIMEFRAMES = ('15minute', '125minute', 'day', 'week', 'month', 'quarter', 'halfyear')
+PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '300'))
 PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
 
 # Optional durable cache uses the existing zone_result_store table only.
 # At most one compact complete snapshot per FO timeframe/completed period.
 import base64
-ZONE_INCOMPLETE_RETRY = 1800
+ZONE_INCOMPLETE_RETRY = 180
 ZONE_DURABLE_MAX_BYTES = 256 * 1024
 ZONE_DURABLE_READ_COOLDOWN = 600
 ZONE_DURABLE_READ_AT = {}
@@ -4083,7 +4078,7 @@ def _begin_zone_job(univ_key, tf, target_universe, force=False):
             if not job.get('error') and _zone_result_fresh(tf,job['started'],job.get('missing',0)): return False
         quotes = QUOTE_CACHE.get(univ_key, {})
         live_quotes = {x['symbol']: x['ltp'] for x in quotes.get('data', [])} if time.time()-quotes.get('last_updated',0)<90 else {}
-        ZONE_JOBS[key] = {'started': time.time(), 'completed': 0, 'total': len(target_universe), 'done': False, 'data': [], 'error': None}
+        ZONE_JOBS[key] = {'started': time.time(), 'completed': 0, 'total': len(target_universe), 'done': False, 'data': [], 'error': None, 'verifiedSymbols': set()}
         threading.Thread(target=_zone_scan_background, args=(key,tf,list(target_universe),live_quotes), daemon=True).start()
         return True
 
@@ -4120,25 +4115,46 @@ def start_zone_precompute():
     PRECOMPUTE_THREAD = threading.Thread(target=_precompute_loop, name='sfp-zone-precompute', daemon=True)
     PRECOMPUTE_THREAD.start()
 
+def _zone_confirm_date(value,tf):
+    try:
+        d=pd.Timestamp(value).date()
+        if tf=='week': return (d+timedelta(days=4-d.weekday())).isoformat()
+        months={'month':1,'quarter':3,'halfyear':6,'year':12}.get(tf)
+        if months:
+            end_month=((d.month-1)//months+1)*months
+            d=date(d.year,end_month,calendar.monthrange(d.year,end_month)[1])
+            while d.weekday()>=5: d-=timedelta(days=1)
+        return d.isoformat()
+    except Exception: return str(value or '')[:10]
+
+
+def _sfp_zone_history_verified(instrument,tf):
+    if tf in ('15minute','125minute'):
+        unit=15 if tf=='15minute' else 5
+        key=f'{instrument}:zone-intraday:{unit}'
+        with CANDLE_CACHE_LOCK:
+            return bool(CANDLE_CACHE.get(key,{}).get('verified'))
+    raw='month' if tf in ('quarter','halfyear','year') else tf
+    with CANDLE_CACHE_LOCK:
+        entry=CANDLE_CACHE.get(f'{instrument}_{raw}_4y_v1',{})
+        return bool(entry.get('ts')) and (raw!='day' or _sfp_history_has_latest_daily(entry.get('candles',[])))
+
+
 def _zone_scan_background(key, tf, target_universe, live_quotes):
     started = time.time()
     app.logger.warning('Zone scan started %s: %s instruments', key, len(target_universe))
     results = []
     missing_history = 0
+    failed_symbols = set()
+    stale_symbols_with_rows = set()
     univ_key = key[0]
     snapshot_key=_zone_store_key(univ_key,tf)
     def worker(item):
         try:
             candles = fetch_historical_candles(item["isin"], tf)
-            if tf in _ZONE_LONG_TFS:
-                raw_interval='month' if tf in ('quarter','halfyear','year') else tf
-                raw_key=f'{item["isin"]}_{raw_interval}_4y_v1'
-                with CANDLE_CACHE_LOCK:
-                    raw_entry=CANDLE_CACHE.get(raw_key,{})
-                    history_valid=bool(raw_entry.get('ts'))
-                if not history_valid: return None
-            if candles is None or (not candles and tf not in ('quarter','halfyear','year')): return None
-            if len(candles)<2: return []
+            verified = _sfp_zone_history_verified(item['isin'],tf)
+            if candles is None or (not candles and not verified): return None,False
+            if len(candles)<2: return [],verified
             ltp = live_quotes.get(item["symbol"], max(candles, key=lambda c: str(c[0]))[4] if candles else 0)
             zones = scan_four_institutional_zones(candles, ltp, item["symbol"], tf, apply_cmp_filter=False)
             ema_context = zone_ema20(candles, tf)
@@ -4158,11 +4174,11 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             "exitCandleDate": z.get("exitCandleDate"),
             "incomingCandleDate": z.get("incomingCandleDate"),
             "zoneBoundarySource": z.get("zoneBoundarySource"),
-            "confirmation": "Confirmed", "ema20": ema_context
-            } for z in zones]
+            "historyStale": not verified, "confirmation": "Confirmed", "ema20": ema_context, "confirmedDate": _zone_confirm_date(z.get("exitCandleDate"),tf)
+            } for z in zones],verified
         except Exception as exc:
             app.logger.exception("Zone worker %s/%s failed", tf, item.get("symbol"))
-            return None
+            return None,False
 
 
     try:
@@ -4172,33 +4188,37 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             for future in concurrent.futures.as_completed(futures):
                 found = []
                 try:
-                    found = future.result()
-                    if found is None:
+                    found,verified = future.result()
+                    if not verified:
                         missing_history += 1
-                    elif found:
-                        results.extend(found)
+                        failed_symbols.add(futures[future]['symbol'])
+                        if found: stale_symbols_with_rows.add(futures[future]['symbol'])
+                    if found: results.extend(found)
                 except Exception as exc:
                     missing_history+=1
+                    failed_symbols.add(futures[future]['symbol'])
                     print('Zone worker error:', str(exc)[:180])
                 with ZONE_JOBS_LOCK:
                     job = ZONE_JOBS.get(key)
                     if job:
                         job['completed'] += 1
                         job['missing'] = missing_history
+                        job['missingSymbols'] = sorted(failed_symbols)
                         if job['completed'] == 1 or job['completed'] % 25 == 0:
                             app.logger.warning('Zone scan %s: %s/%s completed; missing=%s; elapsed=%.1fs', key, job['completed'], job['total'], missing_history, time.time()-started)
+                        if futures[future]['symbol'] not in failed_symbols or found:
+                            job.setdefault('verifiedSymbols',set()).add(futures[future]['symbol'])
                         if found:
                             job['data'].extend(found)
-        # Do not replace a known-good snapshot with a severely incomplete scan.
+        # Keep newly verified stocks even if other instruments fail. Only retain old
+        # rows for failed instruments, explicitly marked stale; successful zero-zone
+        # stocks replace their old rows too.
         with ZONE_CACHE_LOCK:
-            existing=ZONE_CACHE.get(univ_key,{})
-            worse_same_period=(tf in existing and _zone_snapshot_fresh(tf,existing.get('last_updated',{}).get(tf,0),started) and missing_history>existing.get('missing',{}).get(tf,0))
-        if worse_same_period or (target_universe and missing_history > len(target_universe) * 0.05):
-            with ZONE_JOBS_LOCK:
-                if key in ZONE_JOBS:
-                    ZONE_JOBS[key].update(done=True, finished=time.time(), error=f"Historical data missing for {missing_history}/{len(target_universe)} stocks; previous snapshot preserved")
-            print(f"Incomplete zone scan {univ_key}/{tf}: missing history for {missing_history}/{len(target_universe)}")
-            return
+            old=list(ZONE_CACHE.get(univ_key,{}).get(tf,[]))
+        if not old and failed_symbols:
+            old,_,_=_stored_zone_snapshot(univ_key,tf)
+            old=old or []
+        results.extend(dict(z,historyStale=True) for z in old if z.get('symbol') in failed_symbols and z.get('symbol') not in stale_symbols_with_rows)
         # Sort once at completion, after all stock requests finish.
         def cmp_distance(zone):
             cmp = float(zone.get("ltp") or 0)
@@ -4228,7 +4248,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             entry.setdefault('missing',{})[tf]=missing_history
         with ZONE_JOBS_LOCK:
             if key in ZONE_JOBS:
-                ZONE_JOBS[key].update(data=results, done=True, finished=time.time(), completed=len(target_universe),missing=missing_history)
+                ZONE_JOBS[key].update(data=results, done=True, finished=time.time(), completed=len(target_universe),missing=missing_history, missingSymbols=sorted(failed_symbols))
         print(f'Zone scan completed {univ_key}/{tf}: {len(results)} zones in {time.time()-started:.1f}s')
         _persist_zone_snapshot(univ_key,tf,snapshot_key,results,started,missing_history)
     except Exception as exc:
@@ -4353,9 +4373,13 @@ def zone_screener():
             refreshing = bool(job and not job.get('done'))
             completed = job['completed'] if refreshing else len(target_universe)
             error = job.get('error') if job and job.get('done') and stale else None
-        return jsonify(status='success', data=_zone_response_rows(cached, univ_key),
+            visible_rows=[dict(z,historyStale=True) for z in cached] if stale else cached
+            if refreshing:
+                verified=job.get('verifiedSymbols',set())
+                visible_rows=list(job.get('data',[]))+[dict(z,historyStale=True) for z in cached if z.get('symbol') not in verified]
+        return jsonify(status='success', data=_zone_response_rows(visible_rows, univ_key),
                        done=not refreshing, completed=completed, total=len(target_universe), source='memory',
-                       stale=stale or refreshing, refreshing=refreshing, message=error, missing=missing,
+                       stale=stale or refreshing, refreshing=refreshing, message=error, missing=job.get('missing',missing) if job else missing, missingSymbols=job.get('missingSymbols',[]) if job else [],
                        updatedAt=datetime.fromtimestamp(time.time()-age, timezone.utc).isoformat() if age < 1e9 else None)
     if request.args.get('snapshot') == '1':
         return jsonify(status='success', data=[], done=False, source='snapshot', completed=0, total=len(target_universe))
@@ -4363,7 +4387,7 @@ def zone_screener():
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
         if job:
-            return jsonify(status='success', data=_zone_response_rows(job['data'], univ_key), done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), missing=job.get('missing',0), source='scan')
+            return jsonify(status='success', data=_zone_response_rows(job['data'], univ_key), done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), missing=job.get('missing',0), missingSymbols=job.get('missingSymbols',[]), source='scan')
     return jsonify(status='error', data=[], done=True, message='Scan could not start'), 503
 
 @app.route('/api/zone-debug', methods=['GET'])
@@ -4956,7 +4980,7 @@ def pullback_scanner():
         stale=bool(job and not job['done'] and time.time()-job['updated']>PULLBACK_STALE_SECONDS)
         if stale:
             job['done']=True
-            job['message']='Scanner timed out. Refresh to retry; check Render logs for Upstox errors.'
+            job['message']='Scanner timed out. Please retry.'
         if not job or (job['done'] and (refresh or time.time()-job['updated']>PULLBACK_TTL)):
             job={'data':[],'completed':0,'total':0,'stage':'Starting scan','done':False,'updated':time.time(),'message':None,'diagnostics':{}}
             PULLBACK_JOBS[key]=job
@@ -5008,13 +5032,14 @@ def _upstox_news_batch(symbols):
             url = item.get("article_link", "")
             if not isinstance(url, str) or not url.startswith("https://"):
                 continue
+            if 'upstox' in urllib.parse.unquote(url).lower(): continue
             published_ms = item.get("published_time")
             try:
                 published = datetime.fromtimestamp(int(published_ms) / 1000, tz=timezone.utc).isoformat()
             except (ValueError, TypeError, OverflowError):
                 published = None
             items.append({"title": str(item.get("heading") or ""), "url": url,
-                          "source": "Upstox News", "summary": str(item.get("summary") or ""),
+                          "source": "Market news", "summary": str(item.get("summary") or ""),
                           "publishedAt": published, "publishedTime": published_ms})
         items.sort(key=lambda x: x.get("publishedTime") or 0, reverse=True)
         result[symbol] = items[:20]
@@ -5049,8 +5074,8 @@ def stock_news_status():
         news = _news_cached_batch(symbols)
     except (requests.RequestException, ValueError) as exc:
         app.logger.warning("Upstox news status error: %s", exc)
-        return jsonify(status="unavailable", message="Upstox news API unavailable"), 503
-    return jsonify(status="success", provider="Upstox", pollSeconds=5,
+        return jsonify(status="unavailable", message="News temporarily unavailable"), 503
+    return jsonify(status="success", pollSeconds=5,
                    hasNews={s: bool(news[s]) for s in symbols},
                    latest={s: (news[s][0].get("publishedAt") if news[s] else None) for s in symbols})
 
@@ -5068,8 +5093,8 @@ def stock_news():
         items = _news_cached_batch([symbol])[symbol]
     except (requests.RequestException, ValueError) as exc:
         app.logger.warning("Upstox news error for %s: %s", symbol, exc)
-        return jsonify(status="unavailable", message="Upstox news API unavailable", news=[]), 503
-    return jsonify(status="success", provider="Upstox", symbol=symbol,
+        return jsonify(status="unavailable", message="News temporarily unavailable", news=[]), 503
+    return jsonify(status="success", symbol=symbol,
                    count=len(items), news=items)
 
 @app.route("/api/oi-status", methods=["GET"])
@@ -5148,7 +5173,7 @@ def market_pulse():
     index_keys = ["NSE_INDEX|Nifty 50", "NSE_INDEX|Nifty Bank", "BSE_INDEX|SENSEX"]
     names = ["NIFTY 50", "BANK NIFTY", "SENSEX"]
     charts = ["NSE:NIFTY", "NSE:BANKNIFTY", "BSE:SENSEX"]
-    result = [{'symbol':name,'price':None,'change':None,'percent':None,'chart':chart,'currency':'INR','source':'Upstox','available':False} for name,chart in zip(names,charts)]
+    result = [{'symbol':name,'price':None,'change':None,'percent':None,'chart':chart,'currency':'INR','source':'Market feed','available':False} for name,chart in zip(names,charts)]
     try:
         r = HTTP_SESSION.get('https://api.upstox.com/v2/market-quote/quotes',
             headers={'Accept':'application/json','Authorization':f'Bearer {UPSTOX_ACCESS_TOKEN}'},
@@ -5167,7 +5192,7 @@ def market_pulse():
             prev = float(quote.get('prev_close') or ltp-change)
             result[names.index(name)] = {'symbol':name,'price':round(ltp,2),'change':round(change,2),
                 'percent':round(100*change/prev,2) if prev else None,
-                'chart':chart,'currency':'INR','source':'Upstox','available':True}
+                'chart':chart,'currency':'INR','source':'Market feed','available':True}
     except Exception as exc:
         if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 429:
             _MARKET_PULSE_CACHE['retry_after'] = now + 180
@@ -5607,7 +5632,7 @@ def auto_zone_tick(now):
     for tf in PRECOMPUTE_TIMEFRAMES:
         if tf not in wanted: continue
         rows,updated,missing_count=_stored_zone_snapshot(univ,tf)
-        if updated is None or not (_zone_result_fresh(tf,_zone_epoch(updated),missing_count) if tf in _ZONE_LONG_TFS else updated.date()==datetime.utcnow().date()):
+        if updated is None or not _zone_result_fresh(tf,_zone_epoch(updated),missing_count):
             missing.append(tf)
             continue
         snapshots[tf]=rows or []
@@ -5639,6 +5664,7 @@ def auto_zone_tick(now):
         nearest={}
         for tf in s['tfs']:
             for z in snapshots.get(tf,[]):
+                if z.get('historyStale'): continue
                 bias=z.get('bias'); sym=z.get('symbol'); price=prices.get(sym,0)
                 tests=int(z.get('testCount',0) or 0)
                 if bias not in s['biases'] or tests not in ((0,1) if s['tested'] else (0,)): continue
@@ -6200,10 +6226,10 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
             price=[valid[t] for t in sorted(valid)]
         except Exception as exc: app.logger.warning('Index price candles unavailable: %s',type(exc).__name__)
         spot=next((float(x['spot']) for x in rows if isinstance(x.get('spot'),(int,float)) and math.isfinite(x['spot']) and x['spot']>0),None)
-        return jsonify(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=price,updated=stamp,source='Upstox REST snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
+        return jsonify(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=price,updated=stamp,source='Market snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
     except Exception as e:
         db.session.rollback(); app.logger.warning('Index OI unavailable: %s',type(e).__name__)
-        return jsonify(message='Upstox data unavailable. Check token, exchange access and API limits.'),503
+        return jsonify(message='Market data temporarily unavailable.'),503
 
 
 def index_oi_background():
@@ -6218,151 +6244,706 @@ def index_oi_background():
             app.logger.warning('Index OI background: %s',type(exc).__name__)
         time.sleep(30)
 
+# Zone Analytics: historical replay, separate from the current fresh-zone list.
+SFP_ANALYTICS_JOBS = {}
+SFP_ANALYTICS_LOCK = threading.RLock()
+SFP_ANALYTICS_TFS = ('day','week','month','quarter','halfyear')
+
+
+def _analytics_completed(rows, tf):
+    now=datetime.now(_ZONE_IST)
+    ordered=sorted({str(r[0]):r for r in rows if len(r)>=6}.values(),key=lambda r:str(r[0]))
+    if tf in ('15minute','125minute'): return completed_zone_intraday(ordered,int(tf[:-6]))
+    def closed(r):
+        d=pd.Timestamp(r[0]).date()
+        if tf=='day': return d<now.date() or (d==now.date() and now.hour*60+now.minute>=930)
+        if tf=='week':
+            monday=now.date()-timedelta(days=now.weekday())
+            return d<monday or (d<=now.date() and (now.weekday()>=5 or (now.weekday()==4 and now.hour*60+now.minute>=930)))
+        months={'month':1,'quarter':3,'halfyear':6}[tf]
+        return (d.year*12+d.month-1)//months < (now.year*12+now.month-1)//months
+    return [r for r in ordered if closed(r)]
+
+
+def _analytics_replay(candles,symbol,sector,tf,body_min=0.70):
+    rows=_analytics_completed(candles,tf)
+    if len(rows)<2: return []
+    zones=scan_four_institutional_zones(rows,float(rows[-1][4]),symbol,tf,apply_cmp_filter=False,historical=True)
+    stamp={str(r[0]):i for i,r in enumerate(rows)}
+    ohlc=[tuple(map(float,r[1:5])) for r in rows]
+    ema=pd.Series([c[3] for c in ohlc]).ewm(span=20,adjust=False,min_periods=20).mean().tolist()
+    events=[]
+    for z in zones:
+        i=stamp.get(z.get('exitCandleDate'))
+        if i is None: continue
+        p,d=float(z['proximal']),float(z['distal']); side=z['bias']; sign=1 if side=='DEMAND' else -1
+        if sign*(p-d)<=0: continue
+        entry=None; expiry=len(rows); inside=False; touches=0; stop=None
+        for j in range(i+1,len(rows)):
+            o,h,l,c=ohlc[j]
+            touch=l<=p<=h
+            band=l<=max(p,d) and h>=min(p,d)
+            broken=zone_strong_stop(o,h,l,c,side,d,body_min)
+            if entry is None and touch: entry=j
+            if band and not inside:
+                touches+=1
+                if touches==2: expiry=min(expiry,j)
+            inside=band
+            if broken:
+                stop=j; expiry=min(expiry,j); break
+        events.append(dict(z=z,i=i,entry=entry,expiry=expiry,stop=stop,p=p,d=d,sign=sign))
+    output=[]
+    for e in events:
+        z=e['z']; i=e['i']; entry=e['entry']; stop=e['stop']; p=e['p']; d=e['d']; sign=e['sign']; risk=abs(p-d)
+        targets={'rr2':round(p+sign*2*risk,2),'ema20':None,'opposite':None}
+        if entry is not None:
+            v=ema[entry-1] if entry>0 else float('nan')
+            if math.isfinite(v) and sign*(v-p)>0: targets['ema20']=round(v,2)
+            opp=[a['p'] for a in events if a['sign']!=sign and a['i']<entry and a['expiry']>=entry and sign*(a['p']-p)>0]
+            if opp: targets['opposite']=min(opp,key=lambda x:abs(x-p))
+        results={}
+        for kind,level in targets.items():
+            status='NOT_TRIGGERED' if entry is None else ('UNAVAILABLE' if level is None or level<=0 else 'ACTIVE'); hit=None
+            if status=='ACTIVE':
+                for j in range(entry,(stop+1 if stop is not None else len(rows))):
+                    o,h,l,c=ohlc[j]; reached=h>=level if sign==1 else l<=level
+                    if j==entry and reached:
+                        status='AMBIGUOUS'; hit=j; break # OHLC cannot order first touch and target
+                    if reached: status='TARGET_HIT'; hit=j; break
+                    if j==stop: status='STOP_CLOSED'; hit=j; break
+            exit_price=float(rows[hit][4]) if status=='STOP_CLOSED' else level if status=='TARGET_HIT' else None
+            results[kind]={'price':level,'status':status,'time':str(rows[hit][0]) if hit is not None else None,'exitPrice':exit_price,'returnPct':round(sign*(exit_price-p)/p*100,3) if exit_price is not None else None,'realizedR':round(sign*(exit_price-p)/risk,2) if exit_price is not None else None}
+        # Excursion until strong exit / last available bar; exclude entry bar's uncertain high/low.
+        excursion=None
+        if entry is not None:
+            after=ohlc[entry+1:stop+1 if stop is not None else len(rows)]
+            excursion=round(max([0]+[sign*((c[1] if sign==1 else c[2])-p) for c in after]),2)
+        output.append({'symbol':symbol,'sector':sector,'tf':tf,'bias':z['bias'],'pattern':z['pattern'],'formed':str(rows[i][0]),'entryTime':str(rows[entry][0]) if entry is not None else None,'entry':p,'distal':d,'stopTime':str(rows[stop][0]) if stop is not None and entry is not None else None,'stopClose':float(rows[stop][4]) if stop is not None and entry is not None else None,'maxFavorable':excursion,'targets':results})
+    return output
+
+
+# Rolling annual zone report. Shared across subscribers; one worker per process.
+# Only simulated entries/zone formations in the report window are counted.
+SFP_ANALYTICS_CACHE_DIR = Path(os.getenv('SFP_ANALYTICS_CACHE_DIR', os.path.join(basedir, '.sfp-zone-analytics')))
+SFP_ANNUAL_JOB = None
+SFP_ANNUAL_VERSION = 'location-execution-v6-coverage'
+SFP_ANNUAL_BAR_VERSION = 'annual-v2'
+SFP_ANNUAL_TARGETS = ('rr2','opposite','ema20','any')
+SFP_ANNUAL_STATUSES = ('TARGET_HIT','STOP_CLOSED','ACTIVE','NOT_TRIGGERED','UNAVAILABLE','AMBIGUOUS')
+
+
+def _annual_dates(now=None):
+    now=now or datetime.now(_ZONE_IST)
+    end=now.date() if (now.hour,now.minute)>=(15,32) else now.date()-timedelta(days=1)
+    while end.weekday()>=5: end-=timedelta(days=1)
+    try: start=end.replace(year=end.year-1)+timedelta(days=1)
+    except ValueError: start=end.replace(year=end.year-1,day=28)+timedelta(days=1)
+    return start,end
+
+
+def _annual_stamp_date(row):
+    return date.fromisoformat(str(row[0])[:10])
+
+
+def _annual_period_end(row,tf):
+    d=_annual_stamp_date(row)
+    if tf=='week': return d+timedelta(days=4-d.weekday()) if d.weekday()<=4 else d
+    months={'month':1,'quarter':3,'halfyear':6}.get(tf)
+    if months:
+        m=((d.month-1)//months+1)*months
+        return date(d.year,m,calendar.monthrange(d.year,m)[1])
+    return d
+
+
+def _annual_completed(rows,tf,end):
+    return [r for r in _analytics_completed(rows,tf) if _annual_period_end(r,tf)<=end]
+
+
+def _annual_aggregate_5m(raw):
+    # The NSE cash session is 09:15–15:30. Require every source bar in a bucket.
+    # Build both timeframes from one download, not separate year-long API scans.
+    sessions={}
+    for r in raw:
+        try:
+            t=datetime.fromisoformat(str(r[0])); t=t.astimezone(_ZONE_IST) if t.tzinfo else _ZONE_IST.localize(t)
+            off=t.hour*60+t.minute-555
+            if not 0<=off<375 or off%5 or t.second: continue
+            v=tuple(float(x) for x in r[1:6]); o,h,l,c,vol=v
+            if not all(math.isfinite(x) for x in v) or not (0<l<=min(o,c)<=max(o,c)<=h) or vol<0: continue
+            sessions.setdefault(t.date(),{})[off]=(t,*v)
+        except (ValueError,TypeError,IndexError,OverflowError): continue
+    out={'15minute':[],'125minute':[]}; incomplete=[]
+    for day,group in sorted(sessions.items()):
+        if len(group)!=75: incomplete.append(day.isoformat())
+        for tf,minutes in (('15minute',15),('125minute',125)):
+            for offset in range(0,375,minutes):
+                bars=[group.get(i) for i in range(offset,offset+minutes,5)]
+                if any(b is None for b in bars): continue
+                out[tf].append([bars[0][0].isoformat(),bars[0][1],max(b[2] for b in bars),min(b[3] for b in bars),bars[-1][4],sum(b[5] for b in bars)])
+    return out,incomplete
+
+
+# Throttle annual requests independently to reserve bandwidth for the live scanner.
+# Upstox standard API limit includes a 30-minute rolling window.
+SFP_ANNUAL_API_LOCK=threading.Lock()
+SFP_ANNUAL_API_NEXT=0.0
+
+_annual_credit=300.0
+_annual_tick=time.monotonic()
+
+def _annual_wait():
+    global _annual_credit,_annual_tick,SFP_ANNUAL_API_NEXT
+    interval=max(1.2,float(os.getenv('SFP_ANNUAL_REQUEST_SPACING','1.2')))
+    while True:
+        with SFP_ANNUAL_API_LOCK:
+            now=time.monotonic()
+            _annual_credit=min(300.0,_annual_credit+(now-_annual_tick)/interval)
+            _annual_tick=now
+            delay=max(SFP_ANNUAL_API_NEXT-now,(1-_annual_credit)*interval)
+            if delay<=0.000001:
+                _annual_credit-=1
+                SFP_ANNUAL_API_NEXT=now+(interval if 'SFP_ANNUAL_REQUEST_SPACING' in os.environ else 0.35)
+                return
+        time.sleep(delay)
+
+def _annual_api_get(item,unit,interval,begin,end):
+    global SFP_ANNUAL_API_NEXT
+    instrument=urllib.parse.quote(item['isin'],safe='')
+    url=f'https://api.upstox.com/v3/historical-candle/{instrument}/{unit}/{interval}/{end}/{begin}'
+    headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN}
+    last='No response'
+    for attempt in range(3):
+        _annual_wait()
+        try:
+            with HISTORY_API_SLOTS:
+                response=HTTP_SESSION.get(url,headers=headers,timeout=(5,30))
+            if response.ok:
+                rows=(response.json().get('data') or {}).get('candles')
+                if isinstance(rows,list): return rows
+                last='Invalid candle response'
+            else:
+                last=f'Upstox HTTP {response.status_code}'
+                if response.status_code==429:
+                    try: wait=max(60,min(1800,float(response.headers.get('Retry-After',120))))
+                    except (ValueError,TypeError): wait=120
+                    with SFP_ANNUAL_API_LOCK:
+                        SFP_ANNUAL_API_NEXT=max(SFP_ANNUAL_API_NEXT,time.monotonic()+wait)
+                    # Do not force every remaining window to fail immediately.
+                    if attempt==2: break
+                elif response.status_code not in (500,502,503,504): break
+        except (requests.RequestException,ValueError,TypeError) as e:
+            last=type(e).__name__
+        if attempt<2: time.sleep(2**attempt)
+    raise RuntimeError(f'{last} ({unit}/{interval}, {begin} to {end})')
+
+def _annual_cache_read(path):
+    try:
+        with gzip.open(path,'rt',encoding='utf-8') as f: obj=json.load(f)
+        return obj if obj.get('version')==SFP_ANNUAL_BAR_VERSION else {}
+    except (OSError,ValueError,TypeError,AttributeError): return {}
+
+def _annual_cache_write(path,obj):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_suffix(f'.{threading.get_ident()}.tmp')
+    try:
+        with gzip.open(tmp,'wt',encoding='utf-8') as f:
+            json.dump(dict(obj,version=SFP_ANNUAL_BAR_VERSION),f,separators=(',',':'))
+        os.replace(tmp,path)
+    except OSError:
+        app.logger.warning('Annual candle cache write unavailable')
+        try: tmp.unlink(missing_ok=True)
+        except OSError: pass
+
+def _annual_intraday(item,start,end,expected_days):
+    # Persist each successfully downloaded window. Recover missing sessions on retry
+    # without restarting the entire annual scan; never discard other valid sessions.
+    begin=start-timedelta(days=90)
+    cache=SFP_ANALYTICS_CACHE_DIR/('intraday-v2-'+hashlib.sha256(item['isin'].encode()).hexdigest()[:32]+'.json.gz')
+    stored=_annual_cache_read(cache)
+    if not stored:
+        # Reuse earlier successful annual snapshots after upgrading.
+        legacy=SFP_ANALYTICS_CACHE_DIR/('bars-'+hashlib.sha256(item['isin'].encode()).hexdigest()[:32]+'.json.gz')
+        try:
+            with gzip.open(legacy,'rt',encoding='utf-8') as f: previous=json.load(f)
+            if previous.get('version')=='annual-v1': stored=previous
+        except (OSError,ValueError,TypeError,AttributeError): pass
+    old=stored.get('bars',{})
+    by_tf={tf:{str(r[0]):r for r in old.get(tf,[]) if begin<=_annual_stamp_date(r)<=end}
+           for tf in ('15minute','125minute')}
+    expected=sorted({d for d in expected_days if begin<=d<=end})
+    if not expected: raise RuntimeError('No daily sessions available for intraday coverage validation')
+
+    def gaps():
+        result={}
+        for tf,n in (('15minute',25),('125minute',3)):
+            perday=defaultdict(int)
+            for r in by_tf[tf].values(): perday[_annual_stamp_date(r)]+=1
+            result[tf]={d for d in expected if perday.get(d,0)!=n}
+        return result
+
+    def save():
+        _annual_cache_write(cache,{'bars':{tf:list(bars.values()) for tf,bars in by_tf.items()}})
+
+    missing=gaps()
+    needed=sorted(missing['15minute']|missing['125minute'])
+    # Date-window packing, preserving upstream monthly date range limit.
+    windows=[]
+    for d in needed:
+        if not windows or d>windows[-1][0]+timedelta(days=27):
+            windows.append([d,d])
+        else: windows[-1][1]=d
+    errors=[]
+    for first,last in windows:
+        try:
+            raw=_annual_api_get(item,'minutes',5,first,last)
+            agg,_=_annual_aggregate_5m(raw)
+            for tf,rows in agg.items():
+                by_tf[tf].update({str(r[0]):r for r in rows})
+            save()
+        except Exception as exc:
+            errors.append(str(exc)[:180])
+            # Auth errors affect all subsequent windows for this scan.
+            if 'HTTP 401' in str(exc) or 'HTTP 403' in str(exc): break
+    missing=gaps()
+    valid={}
+    for tf,rows in by_tf.items():
+        # Drop only incomplete sessions; the replay accounts for their dates.
+        valid[tf]=sorted((r for r in rows.values() if _annual_stamp_date(r) not in missing[tf]),key=lambda r:str(r[0]))
+    return valid,missing,errors
+
+def _annual_long_history(item,source,end,base):
+    # High timeframe formations (and 20 EMA warm-up) require more than four years.
+    years={'day':4,'week':5,'month':12}[source]
+    begin=end-timedelta(days=366*years)
+    cache=SFP_ANALYTICS_CACHE_DIR/('long-'+source+'-'+hashlib.sha256(item['isin'].encode()).hexdigest()[:32]+'.json.gz')
+    stored=_annual_cache_read(cache)
+    rows=stored.get('rows',[])
+    through=stored.get('through')
+    if stored.get('begin')!=begin.isoformat() and (not stored.get('begin') or stored['begin']>begin.isoformat()):
+        through=None
+    try:
+        if not through or through<end.isoformat():
+            first=begin if not through else max(begin,date.fromisoformat(through)-timedelta(days=45))
+            new=_annual_api_get(item,{'day':'days','week':'weeks','month':'months'}[source],1,first,end)
+            if not new: raise RuntimeError(f'Empty {source} historical response')
+            rows=sorted({str(r[0]):r for r in rows+new if len(r)>=6}.values(),key=lambda r:str(r[0]))
+            completed=_annual_completed(rows,source,end)
+            # On a stale/empty latest period, leave the cache eligible for retry.
+            if completed and _annual_period_end(completed[-1],source)>=end-timedelta(days={'day':4,'week':14,'month':40}[source]):
+                _annual_cache_write(cache,{'rows':rows,'through':end.isoformat(),'begin':min(begin.isoformat(),stored.get('begin',begin.isoformat()))})
+    except Exception:
+        if not base and not rows: raise
+    return _annual_completed(_period_rows(base+rows,source),source,end)
+
+
+# Location/Execution replay. All timestamps are completed candle closing times in IST.
+SFP_EXECUTION_TF={'day':'15minute','week':'125minute','month':'day','quarter':'week','halfyear':'month'}
+
+def _mtf_bar_times(rows,tf,sessions):
+    from bisect import bisect_right
+    starts=[]; ends=[]
+    for r in rows:
+        d=_annual_stamp_date(r)
+        if tf in ('15minute','125minute'):
+            t=pd.Timestamp(r[0]); t=t.tz_localize('Asia/Kolkata') if t.tzinfo is None else t.tz_convert('Asia/Kolkata')
+            starts.append(t.timestamp()); ends.append((t+pd.Timedelta(minutes=int(tf[:-6]))).timestamp()); continue
+        end=_annual_period_end(r,tf); k=bisect_right(sessions,end)-1
+        last=sessions[k] if k>=0 and sessions[k]>=d else end
+        starts.append(_ZONE_IST.localize(datetime.combine(d,datetime.min.time()).replace(hour=9,minute=15)).timestamp())
+        ends.append(_ZONE_IST.localize(datetime.combine(last,datetime.min.time()).replace(hour=15,minute=30)).timestamp())
+    return np.array(starts),np.array(ends)
+
+
+def _mtf_iso(t):
+    return datetime.fromtimestamp(float(t),_ZONE_IST).isoformat()
+
+
+def _mtf_catalog(rows,tf,symbol,sessions,gap_days=()):
+    starts,ends=_mtf_bar_times(rows,tf,sessions)
+    vals=np.asarray([list(map(float,r[1:5])) for r in rows],dtype=float).reshape(-1,4)
+    stamp={str(r[0]):i for i,r in enumerate(rows)}
+    zones=[]
+    gap_times=np.array([_ZONE_IST.localize(datetime.combine(d,datetime.min.time())).timestamp() for d in sorted(gap_days)],dtype=float)
+    if len(rows)>=2:
+        for z in scan_four_institutional_zones(rows,float(rows[-1][4]),symbol,tf,apply_cmp_filter=False,historical=True):
+            i=stamp.get(z['exitCandleDate']); p=float(z['proximal']); d=float(z['distal']); sign=1 if z['bias']=='DEMAND' else -1
+            if i is None or sign*(p-d)<=0: continue
+            origin=stamp.get(z.get('incomingCandleDate'),i)
+            if np.any((gap_times>=starts[origin])&(gap_times<=ends[i])): continue
+            o,h,l,c=vals[i+1:].T; span=h-l
+            stop=(span>0)&(np.abs(c-o)>=.70*span)&(sign*(c-o)<0)&(sign*(c-d)<0)
+            a=np.flatnonzero(stop); stop_i=i+1+int(a[0]) if len(a) else None
+            band=(l<=max(p,d))&(h>=min(p,d)); visits=np.flatnonzero(band&~np.r_[False,band[:-1]]) if len(band) else []
+            second=i+1+int(visits[1]) if len(visits)>1 else None
+            expiry=min([ends[k] for k in (stop_i,second) if k is not None],default=float('inf'))
+            zones.append(dict(z=z,i=i,p=p,d=d,sign=sign,born=ends[i],stop=ends[stop_i] if stop_i is not None else float('inf'),stopPrice=float(vals[stop_i,3]) if stop_i is not None else None,expiry=expiry))
+    ema=pd.Series(vals[:,3],dtype=float).ewm(span=20,adjust=False,min_periods=20).mean().to_numpy()
+    return dict(rows=rows,starts=starts,ends=ends,vals=vals,zones=zones,ema=ema,gaps=gap_times)
+
+
+def _mtf_period_group(ts,tf):
+    d=datetime.fromtimestamp(float(ts),_ZONE_IST).date()
+    if tf=='day': return d.toordinal()
+    if tf=='week': return (d-timedelta(days=d.weekday())).toordinal()
+    n={'month':1,'quarter':3,'halfyear':6}[tf]
+    return (d.year*12+d.month-1)//n
+
+
+def _mtf_replay(location,execution,outcome,tf,symbol,sector,start,end,diagnostics=None):
+    # Retest events belong to the LOCATION timeframe, not execution candles.
+    # A brief 15m/125m bounce cannot prematurely end a higher timeframe visit.
+    # One confirmed entry per location zone, using the first location visit.
+    E=execution; es,ee,ev=E['starts'],E['ends'],E['vals']; O=outcome
+    stats=diagnostics if diagnostics is not None else {}
+    for side in ('DEMAND','SUPPLY'):
+        stats.setdefault(side,{'visits':0,'matched':0,'entries':0})
+    if not len(ee): return []
+    lo_start=_ZONE_IST.localize(datetime.combine(start,datetime.min.time())).timestamp()
+    hi_end=_ZONE_IST.localize(datetime.combine(end+timedelta(days=1),datetime.min.time())).timestamp()
+    groups=np.asarray([_mtf_period_group(t,tf) for t in es])
+    _,group_ids=np.unique(groups,return_inverse=True)
+    # Index the lower-timeframe zone catalog once by sign and proximal; do not
+    # iterate every historical execution zone for each entry candle.
+    by_sign={}
+    for direction in (1,-1):
+        ordered=sorted((x for x in E['zones'] if x['sign']==direction),key=lambda x:x['p'])
+        by_sign[direction]=(np.asarray([x['p'] for x in ordered]),ordered)
+    results=[]
+    for loc in location['zones']:
+        z=loc['z']; p,d,sign=loc['p'],loc['d'],loc['sign']; low,high=sorted((p,d))
+        stage=stats[z['bias']]
+        begin=int(np.searchsorted(es,loc['born'],side='left')); limit=int(np.searchsorted(ee,loc['stop'],side='left'))
+        if begin>=limit: continue
+        # A known earlier touch before execution data starts is not fresh.
+        if loc['born']<es[0]:
+            prior=location['vals'][(location['starts']>=loc['born'])&(location['ends']<=es[0])]
+            if len(prior) and np.any((prior[:,2]<=high)&(prior[:,1]>=low)): continue
+        o,h,l,c=ev[begin:limit].T; band=(l<=high)&(h>=low)
+        touches=np.flatnonzero(band)
+        if not len(touches): continue
+        first=begin+int(touches[0])
+        # A continuous location-timeframe visit may include multiple departures
+        # and returns on the execution timeframe. End only after the first
+        # location period without a touch (allow its first departure close).
+        touched_groups=np.unique(group_ids[begin+touches])
+        end_group=int(touched_groups[0])
+        for g in touched_groups[1:]:
+            if int(g)!=end_group+1: break
+            end_group=int(g)
+        last=min(limit-1,int(np.searchsorted(group_ids,end_group,side='right')))
+        in_report=ee[last]>=lo_start and ee[first]<hi_end
+        if in_report: stage['visits']+=1
+        if ee[last]<lo_start: continue
+        prices,ordered=by_sign[sign]
+        j0=int(np.searchsorted(prices,low,side='left')); j1=int(np.searchsorted(prices,high,side='right'))
+        # Same-area execution: proximal must actually be inside the location.
+        # A distal wick beyond the location is allowed; location invalidation
+        # is still solely a strong location candle close.
+        candidates=[x for x in ordered[j0:j1] if x['born']<=ee[last] and x['expiry']>=es[first]]
+        if candidates and in_report: stage['matched']+=1
+        entry_idx=None; chosen=None; usable_candidates=False
+        # Track each execution zone's first touch during this visit. A close
+        # beyond proximal after the touch or the confirmed departure of a newly
+        # formed zone is the signal; no extra entry-colour filter.
+        for ex in candidates:
+            born=ex['born']
+            k=max(first,int(np.searchsorted(ee,born,side='right')))
+            expiry=min(ex['expiry'],ex['stop'],loc['stop'])
+            cap=min(last+1,int(np.searchsorted(ee,expiry,side='left')))
+            if cap<=first: continue
+            usable_candidates=True
+            new_idx=int(ex['i'])
+            if first<=new_idx<cap and es[first]<=born<=ee[new_idx] and ee[new_idx]==born:
+                j=new_idx
+                if sign*(ev[j,3]-ex['p'])>0 and sign*(ev[j,3]-d)>0:
+                    # The new zone is confirmed at its departure close.
+                    if entry_idx is None or j<entry_idx or (j==entry_idx and born>chosen['born']):
+                        entry_idx=j; chosen=ex
+            if k>=cap: continue
+            segment=ev[k:cap]
+            touched=(segment[:,2]<=max(ex['p'],ex['d']))&(segment[:,1]>=min(ex['p'],ex['d']))
+            if not np.any(touched): continue
+            # Actual cross or a candle that trades in the zone and closes
+            # beyond its proximal. No entry after price is already far away.
+            prev=np.r_[ev[k-1,3] if k else segment[0,0],segment[:-1,3]]
+            confirmed=np.flatnonzero(np.maximum.accumulate(touched)&(sign*(segment[:,3]-ex['p'])>0)&(sign*(segment[:,3]-d)>0)&(touched|(sign*(prev-ex['p'])<=0)))
+            if len(confirmed):
+                j=k+int(confirmed[0])
+                if entry_idx is None or j<entry_idx or (j==entry_idx and born>chosen['born']):
+                    entry_idx=j; chosen=ex
+        if entry_idx is None and not usable_candidates:
+            # No valid execution zone: use the location base wick after a touch.
+            # Require a completed execution candle back inside the valid side.
+            for j in range(first,last+1):
+                if sign*(ev[j,3]-d)>0 and ee[j]<loc['stop']:
+                    entry_idx=j
+                    chosen=dict(z={'pattern':'Base wick confirmation'},p=d,d=d,born=loc['born'])
+                    break
+        if entry_idx is None: continue
+        et=float(ee[entry_idx]); price=float(ev[entry_idx,3]); risk=sign*(price-d)
+        if np.any((E['gaps']>=min(loc['born'],chosen['born']))&(E['gaps']<=et)): continue
+        if et<lo_start or et>=hi_end or risk<=0: continue
+        stage['entries']+=1
+        # Freeze the opposite location zone and latest completed location EMA at entry.
+        targets={'rr2':round(price+sign*2*risk,2),'opposite':None,'ema20':None}
+        li=int(np.searchsorted(location['ends'],et,side='right'))-1
+        if li>=0:
+            ema=location['ema'][li]
+            if math.isfinite(ema) and sign*(ema-price)>0: targets['ema20']=round(float(ema),2)
+        opp=[x['p'] for x in location['zones'] if x['sign']!=sign and x['born']<=et<x['expiry'] and sign*(x['p']-price)>0]
+        if opp: targets['opposite']=min(opp,key=lambda x:abs(x-price))
+        stop=loc['stop']; stop_known=math.isfinite(stop)
+        # Targets are evaluated only on bars entirely after entry and not beyond the
+        # location exit close. A target touched inside a stop bar occurs before its close.
+        future_gaps=O['gaps'][O['gaps']>et]
+        first_gap=float(future_gaps[0]) if len(future_gaps) else float('inf')
+        a=int(np.searchsorted(O['starts'],et,side='left')); b=int(np.searchsorted(O['ends'],min(stop,first_gap),side='right'))
+        bars=O['vals'][a:b]; times=O['ends'][a:b]
+        favorable=(bars[:,1]-price) if sign==1 else (price-bars[:,2])
+        outcomes={}
+        for kind,level in targets.items():
+            status='UNAVAILABLE' if level is None or level<=0 else 'ACTIVE'; when=exitprice=None
+            if status=='ACTIVE':
+                hit=np.flatnonzero((bars[:,1]>=level) if sign==1 else (bars[:,2]<=level))
+                if len(hit): status='TARGET_HIT'; when=_mtf_iso(times[int(hit[0])]); exitprice=level
+                elif first_gap<stop: status='UNAVAILABLE'
+                elif stop_known: status='STOP_CLOSED'; when=_mtf_iso(stop); exitprice=loc['stopPrice']
+            outcomes[kind]=dict(price=level,status=status,time=when,exitPrice=exitprice,returnPct=round(sign*(exitprice-price)/price*100,3) if exitprice is not None else None,realizedR=round(sign*(exitprice-price)/risk,3) if exitprice is not None else None)
+        # Combined mode counts a confirmed trade once, using the earliest
+        # of the three valid targets. If more than one target hits on the same
+        # bar, the nearer target was reachable first in price terms.
+        hits=[(k,v) for k,v in outcomes.items() if v['status']=='TARGET_HIT']
+        losses=[(k,v) for k,v in outcomes.items() if v['status']=='STOP_CLOSED']
+        running=[(k,v) for k,v in outcomes.items() if v['status']=='ACTIVE']
+        if hits:
+            key,chosen_result=min(hits,key=lambda item:(item[1]['time'],abs(item[1]['price']-price)))
+        elif losses:
+            key,chosen_result=losses[0]
+        elif running:
+            key,chosen_result=running[0]
+        else:
+            key,chosen_result=next(iter(outcomes.items()))
+        outcomes['any']=dict(chosen_result,targetType=key if chosen_result['status']=='TARGET_HIT' else None)
+        results.append(dict(symbol=symbol,sector=sector,tf=tf,executionTf=SFP_EXECUTION_TF[tf],bias=z['bias'],pattern=z['pattern'],formed=_mtf_iso(loc['born']),entryTime=_mtf_iso(et),entry=price,proximal=p,distal=d,executionPattern=chosen['z']['pattern'],executionProximal=chosen['p'],executionDistal=chosen['d'],executionFormed=_mtf_iso(chosen['born']),stopTime=_mtf_iso(stop) if stop_known else None,stopClose=loc['stopPrice'],maxFavorable=round(float(max(0,np.max(favorable))) if len(favorable) else 0,2),targets=outcomes))
+    return results
+
+
+def _annual_select_rows(rows,start,end):
+    # Count first retests in the year even if their zone was created earlier.
+    # Untriggered zones are counted only when formed during the year.
+    return [r for r in rows if start.isoformat()<=str(r['entryTime'] or r['formed'])[:10]<=end.isoformat()]
+
+
+def _annual_connect(path):
+    con=sqlite3.connect(str(path),timeout=20)
+    con.row_factory=sqlite3.Row
+    return con
+
+
+def _annual_init(path):
+    with _annual_connect(path) as con:
+        con.execute('PRAGMA journal_mode=WAL')
+        con.executescript('''CREATE TABLE IF NOT EXISTS scan (tf TEXT, symbol TEXT, coverage TEXT, first TEXT, last TEXT, note TEXT, diagnostics TEXT, PRIMARY KEY(tf,symbol));
+        CREATE TABLE IF NOT EXISTS result (tf TEXT, symbol TEXT, bias TEXT, event TEXT, entered INTEGER, rr2 TEXT, opposite TEXT, ema20 TEXT, any_target TEXT, payload TEXT);
+        CREATE INDEX IF NOT EXISTS annual_result_tf ON result(tf,bias,event);
+        CREATE INDEX IF NOT EXISTS annual_result_symbol ON result(tf,symbol);''')
+
+
+def _annual_store(path,tf,symbol,coverage,first,last,note,rows,diagnostics=None):
+    with _annual_connect(path) as con:
+        # A transient retry failure must not erase previously verified partial results.
+        previous=con.execute('SELECT coverage,note FROM scan WHERE tf=? AND symbol=?',(tf,symbol)).fetchone()
+        if coverage=='missing' and previous and previous['coverage'] in ('full','partial'):
+            con.execute('UPDATE scan SET note=? WHERE tf=? AND symbol=?',((previous['note'] or '')+' | Retry: '+note[:180],tf,symbol))
+            return
+        con.execute('DELETE FROM result WHERE tf=? AND symbol=?',(tf,symbol))
+        con.executemany('INSERT INTO result VALUES (?,?,?,?,?,?,?,?,?,?)',[(tf,symbol,r['bias'],r['entryTime'] or r['formed'],int(bool(r['entryTime'])),r['targets']['rr2']['status'],r['targets']['opposite']['status'],r['targets']['ema20']['status'],r['targets']['any']['status'],json.dumps(r,separators=(',',':'),allow_nan=False)) for r in rows])
+        con.execute('INSERT OR REPLACE INTO scan VALUES (?,?,?,?,?,?,?)',(tf,symbol,coverage,first,last,note,json.dumps(diagnostics or {})))
+
+
+def _annual_worker(job,items,force=False):
+    path=job['path']; start,end=job['start'],job['end']
+    try:
+        _annual_init(path)
+        with _annual_connect(path) as con:
+            existing={(r['tf'],r['symbol']):r['coverage'] for r in con.execute('SELECT tf,symbol,coverage FROM scan')}
+        def work(item,phase):
+            symbol=item['symbol']; instrument=item['isin']; sector=item.get('sector','')
+            todo=[tf for tf in phase if (tf,symbol) not in existing or existing[(tf,symbol)]=='missing' or force]
+            if not todo: return
+            data={}; errors={}; intraday_gaps={}; intraday_errors=[]
+            for source in ('day','week','month'):
+                if source!='day' and not (set(todo)&({'week','quarter'} if source=='week' else {'month','quarter','halfyear'})): continue
+                try:
+                    # Reuse verified live-scanner memory if present, otherwise use
+                    # the annual V3 cache directly (no duplicate four-year V2 scan).
+                    with CANDLE_CACHE_LOCK:
+                        entry=CANDLE_CACHE.get(f'{instrument}_{source}_4y_v1',{})
+                        cached=entry.get('candles',[]) if entry.get('ts') else []
+                    base=_annual_completed(cached,source,end)
+                    data[source]=_annual_long_history(item,source,end,base)
+                except Exception as e: errors[source]=str(e)[:180]
+            for source in ('week','month'):
+                if data.get('day') and (source in data or source in errors):
+                    try:
+                        data[source]=_fill_closed_periods(data['day'],data.get(source,[]),source,end)
+                    except Exception:
+                        app.logger.warning('Period recovery skipped for %s %s',symbol,source)
+            if 'month' in data:
+                for tf in ('quarter','halfyear'): data[tf]=_annual_completed(aggregate_candles(data['month'],tf),tf,end)
+            def load_intraday():
+                nonlocal intraday_gaps,intraday_errors
+                try:
+                    if not data.get('day'): raise RuntimeError('Daily history unavailable for coverage validation')
+                    bars,intraday_gaps,intraday_errors=_annual_intraday(item,start,end,{_annual_stamp_date(r) for r in data['day']})
+                    data.update(bars)
+                except Exception as e:
+                    errors['15minute']=errors['125minute']=str(e)[:180]
+            sessions=sorted({_annual_stamp_date(r) for r in data.get('day',[])})
+            catalogs={}
+            def catalog(tf):
+                if tf not in catalogs: catalogs[tf]=_mtf_catalog(data.get(tf,[]),tf,symbol,sessions,intraday_gaps.get(tf,()))
+                return catalogs[tf]
+            for tf in sorted(todo,key=lambda t:t in ('day','week')):
+                if tf in ('day','week') and '15minute' not in data and '15minute' not in errors: load_intraday()
+                cs=data.get(tf) or []; first=last=None; note=''; coverage='missing'; rows=[]; diagnostics={}
+                try:
+                    if len(cs)<2: raise RuntimeError(errors.get(tf,errors.get('month','Insufficient completed candles')))
+                    first=str(cs[0][0]); last=str(cs[-1][0]); firstday=_annual_stamp_date(cs[0]); lastday=_annual_period_end(cs[-1],tf)
+                    tolerance={'15minute':7,'125minute':7,'day':7,'week':14,'month':40,'quarter':100,'halfyear':190}[tf]
+                    if lastday<end-timedelta(days=tolerance): raise RuntimeError('Latest historical period missing')
+                    if firstday>start:
+                        coverage='partial'; note='Starts after report window (e.g. recent listing)'
+                    elif tf in ('15minute','125minute') and firstday>start-timedelta(days=60):
+                        coverage='partial'; note='Limited pre-window zone history'
+                    elif tf in ('15minute','125minute') and ({_annual_stamp_date(c) for c in data.get('day',[]) if start-timedelta(days=90)<=_annual_stamp_date(c)<start} - {_annual_stamp_date(c) for c in cs}):
+                        coverage='partial'; note='Missing pre-window sessions'
+                    else: coverage='full'
+                    ex_tf=SFP_EXECUTION_TF[tf]
+                    ex=data.get(ex_tf) or []
+                    if not sessions or len(ex)<2:
+                        raise RuntimeError(errors.get(ex_tf, intraday_errors[0] if intraday_errors and ex_tf in ('15minute','125minute') else 'Execution history unavailable'))
+                    ex_last=_annual_period_end(ex[-1],ex_tf)
+                    if ex_last<end-timedelta(days={'15minute':7,'125minute':7,'day':7,'week':14,'month':40}[ex_tf]):
+                        coverage='partial'; note='Latest execution history missing'
+                    if _annual_stamp_date(ex[0])>start: coverage='partial'; note='Execution history starts after reporting window'
+                    if ex_tf in ('15minute','125minute'):
+                        missing_days=intraday_gaps.get(ex_tf,set())
+                        report_gaps=sum(d>=start for d in missing_days)
+                        if report_gaps or missing_days:
+                            coverage='partial'; note=f'{report_gaps} missing reporting sessions; {len(missing_days)-report_gaps} warm-up gaps. Verified entries only.'
+                            if intraday_errors: note+=' '+intraday_errors[0]
+                        elif coverage=='full':
+                            note='Full reporting-year sessions; 90-day execution warm-up limits older zones.'
+                    if tf in ('quarter','halfyear') and len(cs)<12: coverage='partial'; note='Limited higher-timeframe formation history'
+                    outcome_tf=ex_tf if tf in ('day','week') else 'day'
+                    rows=_annual_select_rows(_mtf_replay(catalog(tf),catalog(ex_tf),catalog(outcome_tf),tf,symbol,sector,start,end,diagnostics),start,end)
+                    from collections import Counter
+                    app.logger.info('Zone replay %s %s detected=%s entered=%s', symbol, tf, dict(Counter(z['z']['pattern'] for z in catalog(tf)['zones'])), dict(Counter(r['pattern'] for r in rows)))
+                except Exception as e: coverage='missing'; note=str(e)[:180]; rows=[]
+                _annual_store(path,tf,symbol,coverage,first,last,note,rows,diagnostics)
+        # Complete higher timeframes for the entire universe before expensive intraday downloads.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            for phase in (('month','quarter','halfyear'), ('day','week')):
+                for future in concurrent.futures.as_completed(
+                        [pool.submit(work,item,phase) for item in items]):
+                    future.result()
+        with SFP_ANALYTICS_LOCK: job.update(done=True,finished=time.time())
+    except Exception:
+        app.logger.exception('Annual zone replay failed')
+        with SFP_ANALYTICS_LOCK: job.update(done=True,error='Report interrupted. Retry to resume.',finished=time.time())
+
+
+def _annual_summary(con):
+    counts={tf:{side:{k:{s:0 for s in SFP_ANNUAL_STATUSES} for k in SFP_ANNUAL_TARGETS} for side in ('DEMAND','SUPPLY')} for tf in SFP_ANALYTICS_TFS}
+    coverage={tf:{'full':0,'partial':0,'missing':0,'zones':0,'entries':0,'diagnostics':{side:{'visits':0,'matched':0,'entries':0} for side in ('DEMAND','SUPPLY')}} for tf in SFP_ANALYTICS_TFS}
+    for r in con.execute('SELECT tf,coverage,COUNT(*) n FROM scan GROUP BY tf,coverage'): coverage[r['tf']][r['coverage']]=r['n']
+    for r in con.execute('SELECT tf,COUNT(*) n,SUM(entered) entries FROM result GROUP BY tf'): coverage[r['tf']].update(zones=r['n'],entries=r['entries'])
+    for row in con.execute("SELECT tf,diagnostics FROM scan WHERE coverage!='missing'"):
+        for side,values in json.loads(row['diagnostics'] or '{}').items():
+            for key,value in values.items(): coverage[row['tf']]['diagnostics'][side][key]+=value
+    for k in SFP_ANNUAL_TARGETS:
+        column='any_target' if k=='any' else k
+        for r in con.execute(f'SELECT tf,bias,{column} outcome,COUNT(*) n FROM result GROUP BY tf,bias,{column}'):
+            counts[r['tf']][r['bias']][k][r['outcome']]=r['n']
+    return counts,coverage
+
+
+def _annual_get_job(refresh=False):
+    global SFP_ANNUAL_JOB
+    start,end=_annual_dates()
+    _,items=get_active_universe_list('FO')
+    # Equities only: index entries were not requested for the F&O stock report.
+    items=list({x['symbol']:x for x in items if x.get('isin') and x.get('symbol')}.values())
+    if not items: raise RuntimeError('F&O stock universe unavailable')
+    fingerprint=hashlib.sha256(json.dumps(sorted((x['symbol'],x['isin']) for x in items)).encode()).hexdigest()[:12]
+    key=f'{SFP_ANNUAL_VERSION}-{end.isoformat()}-{fingerprint}'
+    with SFP_ANALYTICS_LOCK:
+        job=SFP_ANNUAL_JOB
+        if job and not job['done']: return job
+        if job and job['key']==key and not refresh: return job
+        SFP_ANALYTICS_CACHE_DIR.mkdir(parents=True,exist_ok=True)
+        path=SFP_ANALYTICS_CACHE_DIR/(key+'.sqlite3'); _annual_init(path)
+        with _annual_connect(path) as con: count=con.execute('SELECT COUNT(*) FROM scan').fetchone()[0]
+        job={'key':key,'path':path,'start':start,'end':end,'instruments':len(items),'total':len(items)*len(SFP_ANALYTICS_TFS),'done':False,'finished':0}
+        SFP_ANNUAL_JOB=job
+        if count>=job['total'] and not refresh: job.update(done=True,finished=time.time())
+        else: threading.Thread(target=_annual_worker,args=(job,items,refresh),name='sfp-annual-zones',daemon=True).start()
+        return job
+
+
+def _annual_filters():
+    tf=request.args.get('tf','ALL'); side=request.args.get('bias','ALL'); target=request.args.get('target','any'); status=request.args.get('outcome','ALL')
+    if tf not in ('ALL',*SFP_ANALYTICS_TFS) or side not in ('ALL','DEMAND','SUPPLY') or target not in SFP_ANNUAL_TARGETS or status not in ('ALL',*SFP_ANNUAL_STATUSES): raise ValueError('Invalid filters')
+    cond=[]; args=[]
+    for col,val in (('tf',tf),('bias',side),(('any_target' if target=='any' else target),status)):
+        if val!='ALL': cond.append(col+'=?'); args.append(val)
+    return (' WHERE '+' AND '.join(cond) if cond else ''),args,target
+
+
+@app.route('/api/zone-analytics')
+def sfp_zone_analytics():
+    try:
+        where,args,target=_annual_filters()
+        page=max(0,min(100000,int(request.args.get('page','0'))))
+        job=_annual_get_job(request.args.get('refresh')=='1')
+        with _annual_connect(job['path']) as con:
+            summary,coverage=_annual_summary(con)
+            n=con.execute('SELECT COUNT(*) FROM result'+where,args).fetchone()[0]
+            page=min(page,max(0,(n-1)//100))
+            rows=[json.loads(r[0]) for r in con.execute('SELECT payload FROM result'+where+' ORDER BY event DESC,symbol,tf LIMIT 100 OFFSET ?',args+[page*100])]
+        completed=sum(x['full']+x['partial']+x['missing'] for x in coverage.values())
+        public_coverage={tf:{'available':v['full']+v['partial'],'diagnostics':v['diagnostics']} for tf,v in coverage.items()}
+        return jsonify(status='success',start=job['start'].isoformat(),end=job['end'].isoformat(),instruments=job['instruments'],total=job['total'],done=job['done'],error=job.get('error'),completed=completed,summary=summary,coverage=public_coverage,rows=rows,rowCount=n,page=page)
+    except ValueError as e: return jsonify(status='error',message=str(e)),400
+    except Exception:
+        app.logger.exception('Annual report request failed'); return jsonify(status='error',message='Annual report unavailable'),503
+
+
+@app.route('/api/zone-analytics/csv')
+def sfp_zone_analytics_csv():
+    from flask import Response
+    try: where,args,target=_annual_filters(); job=_annual_get_job()
+    except (ValueError,RuntimeError): return jsonify(message='Report unavailable'),400
+    if not job['done'] or job.get('error'): return jsonify(message='Report is still calculating or interrupted'),409
+    def generate():
+        buf=io.StringIO(); writer=csv.writer(buf)
+        writer.writerow(['Symbol','Sector','Timeframe','Side','Pattern','Location confirmed','Entry close','Entry','Location distal','Execution TF','Execution proximal','Execution distal','Target type','Target price','Outcome','Outcome bar','Exit price','Return %','Realized R','1:2 outcome','Opposite outcome','20 EMA outcome','SL bar','SL close'])
+        yield buf.getvalue(); buf.seek(0);buf.truncate(0)
+        with _annual_connect(job['path']) as con:
+            for row in con.execute('SELECT payload FROM result'+where+' ORDER BY event DESC,symbol,tf',args):
+                r=json.loads(row[0]); t=r['targets'][target]
+                writer.writerow([r['symbol'],r['sector'],r['tf'],r['bias'],r['pattern'],r['formed'],r['entryTime'],r['entry'],r['distal'],r.get('executionTf'),r.get('executionProximal'),r.get('executionDistal'),(t.get('targetType') or target),t['price'],t['status'],t['time'],t['exitPrice'],t['returnPct'],t['realizedR'],r['targets']['rr2']['status'],r['targets']['opposite']['status'],r['targets']['ema20']['status'],r['stopTime'],r['stopClose']])
+                yield buf.getvalue();buf.seek(0);buf.truncate(0)
+    return Response(generate(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=zone-performance-1year.csv','Cache-Control':'no-store'})
+
+
 if os.getenv('INDEX_OI_BACKGROUND','1')=='1':
     threading.Thread(target=index_oi_background,daemon=True,name='index-oi-recorder').start()
 
 
 if os.getenv('SFP_PRECOMPUTE', '0') == '1' and __name__ != '__main__':
     start_zone_precompute()
-
-# ===== Isolated partner review sandbox (never uses market-data APIs) =====
-PARTNER_DEMO_PATHS = frozenset(('/partner-demo/login', '/partner-demo', '/partner-demo/logout', '/partner-demo/status'))
-PARTNER_DEMO_LOCK = threading.Lock()
-PARTNER_DEMO_ATTEMPTS = {}
-
-def partner_demo_csrf():
-    if not session.get('partner_demo_csrf'):
-        session['partner_demo_csrf'] = secrets.token_urlsafe(32)
-    return session['partner_demo_csrf']
-
-def partner_demo_check_csrf():
-    if not hmac.compare_digest(session.get('partner_demo_csrf', ''), request.form.get('csrf', '')) or not session.get('partner_demo_csrf'):
-        abort(403)
-
-def partner_demo_current():
-    identity = session.get('partner_demo_id')
-    if not identity:
-        return None
-    row = db.session.get(PartnerDemoAccount, identity)
-    if not row or not row.enabled or row.expires_at <= datetime.utcnow() or not hmac.compare_digest(row.session_version, str(session.get('partner_demo_version',''))):
-        session.pop('partner_demo_id', None)
-        session.pop('partner_demo_version', None)
-        return None
-    return row
-
-@app.after_request
-def partner_demo_headers(response):
-    if request.path.startswith(('/partner-demo','/admin/demo-accounts')):
-        response.headers['Cache-Control'] = 'no-store, private'
-        response.headers['X-Robots-Tag'] = 'noindex, nofollow'
-        response.headers['X-Frame-Options'] = 'DENY'
-        response.headers['Referrer-Policy'] = 'no-referrer'
-        response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'"
-        if request.path == '/partner-demo':
-            response.headers['Content-Security-Policy'] = response.headers['Content-Security-Policy'].replace("connect-src 'none'", "connect-src 'self'")
-    return response
-
-PARTNER_DEMO_CSS = '''<style>*{box-sizing:border-box}body{margin:0;background:#080d15;color:#e6edf5;font:14px system-ui,sans-serif}main{max-width:1120px;margin:28px auto;padding:0 18px}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 24px;border-bottom:1px solid #35404d;background:#101823;flex-wrap:wrap}.brand{font-size:22px;font-weight:800;color:#f5ad36}a{color:#f5ad36}h1,h2,h3{margin:0 0 14px}p{color:#aebbc9;line-height:1.6}.panel{background:#111a25;border:1px solid #34404d;border-radius:14px;padding:18px;margin:14px 0}.notice{background:#352711;color:#ffd387;border:1px solid #9d7128;padding:14px;border-radius:10px;line-height:1.5}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.stat{font-size:25px;font-weight:750}.green{color:#40d391}.red{color:#ff7777}.muted{color:#aebbc9}button,.btn{background:#f5ad36;color:#111820;border:0;border-radius:8px;padding:10px 15px;font-weight:750;cursor:pointer;text-decoration:none;display:inline-block}button.secondary{background:#202e3c;color:#e6edf5;border:1px solid #455364}label{display:block;margin:12px 0 6px}input,select{background:#080d15;color:#e6edf5;border:1px solid #48576a;border-radius:8px;padding:11px;width:100%;font:inherit}form.inline{display:inline-block;margin:3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:12px 10px;border-bottom:1px solid #33404d;white-space:nowrap}th{color:#aebbc9;font-size:12px;text-transform:uppercase}nav{display:flex;gap:8px;flex-wrap:wrap}nav button[aria-selected=true]{background:#f5ad36;color:#111820}.tab{display:none}.tab.active{display:block}.small{font-size:12px}.login{max-width:440px;margin:45px auto}.actions{display:flex;gap:8px;flex-wrap:wrap}.chart{width:100%;height:auto;max-height:250px}.tag{display:inline-block;border:1px solid #526277;border-radius:20px;padding:5px 10px;font-size:12px}.error{color:#ff9b91}@media(max-width:600px){header{padding:14px}main{margin:18px auto;padding:0 12px}.panel{padding:12px}td,th{padding:10px 8px}}</style>'''
-PARTNER_DEMO_LOGIN = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>StockFinderPro Partner Demo</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro</span><a href="/">Home</a></header><main class="login"><section class="panel"><h1>Partner demo</h1><p>Restricted reviewer access. All market values in the demo are synthetic. No broker connection or order execution.</p>{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><label for="email">Demo email</label><input id="email" name="email" type="email" required maxlength="120" autocomplete="username"><label for="password">Demo password</label><input id="password" name="password" type="password" required maxlength="256" autocomplete="current-password"><p><button type="submit">Open demo</button></p></form></section></main></body></html>'''
-
-@app.route('/partner-demo/login', methods=['GET','POST'])
-def partner_demo_login():
-    if partner_demo_current():
-        return redirect(url_for('partner_demo_page'))
-    error = None
-    if request.method == 'POST':
-        partner_demo_check_csrf()
-        ip = client_ip() or request.remote_addr or 'unknown'
-        now = time.monotonic()
-        with PARTNER_DEMO_LOCK:
-            for key in list(PARTNER_DEMO_ATTEMPTS):
-                if now-PARTNER_DEMO_ATTEMPTS[key][0] >= 300: PARTNER_DEMO_ATTEMPTS.pop(key,None)
-            started,count = PARTNER_DEMO_ATTEMPTS.get(ip,(now,0))
-            if count >= 8 or (ip not in PARTNER_DEMO_ATTEMPTS and len(PARTNER_DEMO_ATTEMPTS)>=4096):
-                return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error='Too many attempts. Try again in five minutes.'),429
-            PARTNER_DEMO_ATTEMPTS[ip] = (started,count+1)
-        email = request.form.get('email','').strip().lower()
-        password = request.form.get('password','')
-        row = PartnerDemoAccount.query.filter_by(email=email).first() if len(email)<=120 else None
-        if row and len(password)<=256 and row.enabled and row.expires_at>datetime.utcnow() and check_password_hash(row.password_hash,password):
-            # Do not establish a User or DeviceLogin record for a demo reviewer.
-            revoke_device_login()
-            session['partner_demo_id'] = row.id
-            session['partner_demo_version'] = row.session_version
-            row.last_login = datetime.utcnow()
-            row.login_count = (row.login_count or 0)+1
-            db.session.commit()
-            with PARTNER_DEMO_LOCK: PARTNER_DEMO_ATTEMPTS.pop(ip,None)
-            return redirect(url_for('partner_demo_page'))
-        error = 'Invalid credentials or demo access expired.'
-    return render_template_string(PARTNER_DEMO_LOGIN,css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),error=error), (401 if error else 200)
-
-@app.route('/partner-demo/logout', methods=['POST'])
-def partner_demo_logout():
-    partner_demo_check_csrf()
-    session.pop('partner_demo_id',None)
-    session.pop('partner_demo_version',None)
-    session.pop('partner_demo_csrf',None)
-    return redirect(url_for('partner_demo_login'))
-
-@app.route('/admin/demo-accounts',methods=['GET','POST'])
-def admin_demo_accounts():
-    if not is_admin(current_user()): abort(403)
-    message = None
-    if request.method=='POST':
-        partner_demo_check_csrf()
-        action=request.form.get('action','')
-        if action=='create':
-            email=request.form.get('email','').strip().lower()
-            password=request.form.get('password','')
-            days=request.form.get('days',30,type=int)
-            if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or len(email)>120 or not 12<=len(password)<=128 or days is None or not 1<=days<=90:
-                abort(400,'Use a valid email, password of 12–128 characters and validity of 1–90 days.')
-            if PartnerDemoAccount.query.filter_by(email=email).first() or User.query.filter_by(email=email).first() or email==os.getenv('STOCKFINDER_ADMIN_EMAIL','rjithendra7@gmail.com').strip().lower():
-                abort(409,'Use a unique reviewer email, not an existing account.')
-            row=PartnerDemoAccount(email=email,password_hash=generate_password_hash(password,method='pbkdf2:sha256'),enabled=True,expires_at=datetime.utcnow()+timedelta(days=days),session_version=secrets.token_urlsafe(32),login_count=0)
-            db.session.add(row)
-        else:
-            row=db.session.get(PartnerDemoAccount,request.form.get('id',type=int))
-            if not row: abort(404)
-            if action=='disable': row.enabled=False
-            elif action=='enable':
-                if row.expires_at<=datetime.utcnow(): abort(400,'Renew expired access first.')
-                row.enabled=True
-            elif action=='reset-password':
-                password=request.form.get('password','')
-                if not 12<=len(password)<=128: abort(400,'Use a password of 12–128 characters.')
-                row.password_hash=generate_password_hash(password,method='pbkdf2:sha256')
-            elif action=='renew':
-                days=request.form.get('days',30,type=int)
-                if days is None or not 1<=days<=90: abort(400)
-                row.expires_at=datetime.utcnow()+timedelta(days=days)
-                row.enabled=True
-            else: abort(400)
-            row.session_version=secrets.token_urlsafe(32)
-        db.session.commit()
-        return redirect(url_for('admin_demo_accounts'))
-    return render_template_string('''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Partner Demo Accounts</title>{{css|safe}}</head><body><header><span class="brand">StockFinderPro · Administration</span><a href="/admin">Back to admin</a></header><main><h1>Partner demo accounts</h1><div class="notice">Isolated demonstration only. No live market APIs, broker connections, payments, production user records or order execution are available to reviewers.</div><section class="panel"><h2>Create demo account</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="create"><div class="grid"><div><label for="email">Reviewer email</label><input id="email" name="email" type="email" maxlength="120" required></div><div><label for="password">Temporary password (12+ characters)</label><input id="password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></div><div><label for="days">Validity (days)</label><input id="days" name="days" type="number" min="1" max="90" value="30" required></div></div><p><button>Create demo account</button></p></form><p>Reviewer URL: <a href="/partner-demo/login">{{url}}</a>. Share the temporary credentials securely; passwords cannot be retrieved from the database.</p></section><section class="panel"><h2>Demo accounts</h2><div class="scroll"><table><thead><tr><th>Email</th><th>Status</th><th>Expiry (IST)</th><th>Last login (IST)</th><th>Logins</th><th>Actions</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{row.email}}</td><td>{{'Expired' if row.expires_at<=now else ('Active' if row.enabled else 'Disabled')}}</td><td>{{fmt(row.expires_at)}}</td><td>{{fmt(row.last_login) if row.last_login else 'Never'}}</td><td>{{row.login_count}}</td><td>{% for action,label in [('disable','Disable') if row.enabled else ('enable','Enable'),('renew','Renew 30 days')] %}<form method="post" class="inline"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{row.id}}"><input type="hidden" name="action" value="{{action}}"><button class="secondary">{{label}}</button></form>{% endfor %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{row.id}}"><input type="hidden" name="action" value="reset-password"><input type="password" name="password" placeholder="New password (12+ chars)" minlength="12" maxlength="128" autocomplete="new-password" required><button class="secondary">Reset password</button></form></td></tr>{% else %}<tr><td colspan="6">No demo accounts yet.</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>''',css=PARTNER_DEMO_CSS,csrf=partner_demo_csrf(),rows=PartnerDemoAccount.query.order_by(PartnerDemoAccount.id.desc()).all(),now=datetime.utcnow(),fmt=lambda v:(v+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M'),url='https://stockfinderpro.in/partner-demo/login')
-
-@app.route('/partner-demo')
-def partner_demo_page():
-    row=partner_demo_current()
-    if not row: return redirect(url_for('partner_demo_login'))
-    # Separate static copy of the existing terminal, with browser-only fictional fixtures.
-    page = Path(basedir, 'partner_demo.html')
-    if not page.is_file():
-        return 'Partner demo file missing. Upload partner_demo.html next to server.py.', 503
-    html = page.read_text(encoding='utf-8')
-    html = html.replace('__DEMO_CSRF__', partner_demo_csrf()).replace('__DEMO_EXPIRY__', (row.expires_at+timedelta(hours=5,minutes=30)).strftime('%d %b %Y %H:%M')).replace('__DEMO_TTL__', str(min(2147483647,max(1,int((row.expires_at-datetime.utcnow()).total_seconds()*1000)))))
-    return html
-
-@app.route('/partner-demo/status')
-def partner_demo_status():
-    if not partner_demo_current():
-        return jsonify(active=False), 401
-    return jsonify(active=True)
-
-
 
 if __name__ == "__main__":
     start_smart_orb_background_thread()

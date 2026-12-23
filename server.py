@@ -966,76 +966,88 @@ def get_index_csv_data(url):
         pass
     return {}
 
+_INDEX_FILES = {'NIFTY500': ('ind_nifty500list.csv',500),
+                'TOTALMARKET': ('ind_niftytotalmarket_list.csv',750),
+                'MIDCAP': ('ind_niftymidcap150list.csv',150),
+                'SMALLCAP': ('ind_niftysmallcap250list.csv',250)}
+_INDEX_LOCKS = {name: threading.Lock() for name in _INDEX_FILES}
+_INDEX_STATE = {}
+
+def _index_members(name):
+    # NSE supplies the equity ISIN directly. No full exchange download on a click.
+    filename, expected = _INDEX_FILES[name]
+    with _INDEX_LOCKS[name]:
+        now = time.time()
+        until, members, digest = _INDEX_STATE.get(name,(0,[],None))
+        if now >= until:
+            saved, stamp = _market_cache_read('index_members',name)
+            age = now-_zone_epoch(stamp) if stamp else float('inf')
+            members = saved if isinstance(saved,list) and 0 <= age < 86400 else []
+            until = now + (86400-age if members else 30)
+            if not members:
+                for base in ('https://nsearchives.nseindia.com/content/indices/',
+                             'https://www.niftyindices.com/IndexConstituent/'):
+                    try:
+                        resp = HTTP_SESSION.get(base+filename,headers={'User-Agent':'Mozilla/5.0','Accept':'text/csv'},timeout=(3,5))
+                        resp.raise_for_status()
+                        rows = {}
+                        for row in csv.DictReader(resp.content.decode('utf-8-sig').splitlines()):
+                            row = {k.strip():v for k,v in row.items() if k}
+                            if not row.get('Symbol'): continue
+                            sym = row['Symbol'].strip().upper()
+                            isin = row['ISIN Code'].strip().upper()
+                            if not re.fullmatch(r'[A-Z0-9&.~-]+',sym) or not re.fullmatch(r'IN[A-Z0-9]{10}',isin):
+                                continue
+                            rows[sym] = dict(symbol=sym, name=row['Company Name'].strip(),
+                                             sector=row['Industry'].strip() or name,isin='NSE_EQ|'+isin)
+                        # Allow temporary extra constituents during corporate actions.
+                        if not expected <= len(rows) <= expected+20:
+                            raise ValueError('Unexpected constituent count')
+                        members = list(rows.values())
+                        _market_cache_write('index_members',name,members)
+                        until = now+86400
+                        break
+                    except Exception as exc:
+                        app.logger.warning('Index download %s: %s',name,type(exc).__name__)
+            new_digest = hashlib.sha256(','.join(sorted(x['symbol']+x['isin'] for x in members)).encode()).hexdigest()[:16]
+            if digest != new_digest:
+                with ZONE_CACHE_LOCK:
+                    ZONE_CACHE[name] = {'last_updated':{}}
+                with ZONE_JOBS_LOCK:
+                    for key in list(ZONE_JOBS):
+                        if key[0]==name and ZONE_JOBS[key].get('done'):
+                            del ZONE_JOBS[key]
+                QUOTE_CACHE[name].update(data=[],last_updated=0)
+            _INDEX_STATE[name] = (until,members,new_digest)
+        return [dict(x,sector=TARGET_FO_SYMBOLS.get(x['symbol']) or x['sector'],
+                     is_fo=x['symbol'] in TARGET_FO_SYMBOLS) for x in members]
+
 def load_nifty500_universe():
-    global NIFTY500_UNIVERSE_CACHE
-    if NIFTY500_UNIVERSE_CACHE: return NIFTY500_UNIVERSE_CACHE
-    inst_map = load_all_upstox_instruments()
-    nifty_data = get_nifty_500_data()
-    universe, seen = [], set()
-    if nifty_data:
-        for symbol, nse_sector in nifty_data.items():
-            if symbol in inst_map and symbol not in seen:
-                seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": TARGET_FO_SYMBOLS.get(symbol) or nse_sector or "NIFTY 500", "isin": inst_map[symbol]["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
-    if not universe:
-        for symbol, inst in inst_map.items():
-            if symbol not in seen:
-                seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst["name"], "sector": TARGET_FO_SYMBOLS.get(symbol, "General"), "isin": inst["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
-    NIFTY500_UNIVERSE_CACHE = universe[:500]
-    return NIFTY500_UNIVERSE_CACHE
+    return _index_members('NIFTY500')
 
 def load_midcap_universe():
-    global MIDCAP_UNIVERSE_CACHE
-    if MIDCAP_UNIVERSE_CACHE: return MIDCAP_UNIVERSE_CACHE
-    inst_map = load_all_upstox_instruments()
-    data = get_index_csv_data('https://nsearchives.nseindia.com/content/indices/ind_niftymidcap150list.csv')
-    universe, seen = [], set()
-    if data:
-        for symbol, nse_sector in data.items():
-            if symbol in inst_map and symbol not in seen:
-                seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": TARGET_FO_SYMBOLS.get(symbol) or nse_sector or "Midcap", "isin": inst_map[symbol]["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
-    if not universe:
-        for symbol, inst in inst_map.items():
-            if symbol not in TARGET_FO_SYMBOLS and symbol not in seen:
-                seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst["name"], "sector": "Midcap", "isin": inst["inst_key"], "is_fo": False})
-                if len(universe) >= 150: break
-    MIDCAP_UNIVERSE_CACHE = universe
-    return MIDCAP_UNIVERSE_CACHE
+    return _index_members('MIDCAP')
 
 def load_smallcap_universe():
-    global SMALLCAP_UNIVERSE_CACHE
-    if SMALLCAP_UNIVERSE_CACHE: return SMALLCAP_UNIVERSE_CACHE
-    inst_map = load_all_upstox_instruments()
-    data = get_index_csv_data('https://nsearchives.nseindia.com/content/indices/ind_niftysmallcap250list.csv')
-    universe, seen = [], set()
-    if data:
-        for symbol, nse_sector in data.items():
-            if symbol in inst_map and symbol not in seen:
-                seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst_map[symbol]["name"], "sector": TARGET_FO_SYMBOLS.get(symbol) or nse_sector or "Smallcap", "isin": inst_map[symbol]["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
-    if not universe:
-        sorted_insts = list(inst_map.items())
-        for symbol, inst in sorted_insts[150:350]:
-            if symbol not in seen:
-                seen.add(symbol)
-                universe.append({"symbol": symbol, "name": inst["name"], "sector": "Smallcap", "isin": inst["inst_key"], "is_fo": False})
-    SMALLCAP_UNIVERSE_CACHE = universe
-    return SMALLCAP_UNIVERSE_CACHE
+    return _index_members('SMALLCAP')
+
+_INDEX_WARM_LOCK = threading.Lock()
+_INDEX_WARM_AFTER = 0
+
+def _warm_index_lists():
+    # Prepare membership only. Never start history scans or extra quote requests.
+    global _INDEX_WARM_AFTER
+    with _INDEX_WARM_LOCK:
+        if time.time() < _INDEX_WARM_AFTER: return
+        _INDEX_WARM_AFTER = time.time()+3600
+    def warm():
+        for name in _INDEX_FILES:
+            try: _index_members(name)
+            except Exception: app.logger.exception('Index preparation failed: %s',name)
+    threading.Thread(target=warm,daemon=True,name='index-lists').start()
 
 def load_total_market_universe():
-    global TOTAL_MARKET_UNIVERSE_CACHE
-    if TOTAL_MARKET_UNIVERSE_CACHE: return TOTAL_MARKET_UNIVERSE_CACHE
-    inst_map = load_all_upstox_instruments()
-    universe, seen = [], set()
-    for symbol, inst in inst_map.items():
-        if symbol not in seen:
-            seen.add(symbol)
-            universe.append({"symbol": symbol, "name": inst["name"], "sector": TARGET_FO_SYMBOLS.get(symbol, "Total Market"), "isin": inst["inst_key"], "is_fo": symbol in TARGET_FO_SYMBOLS})
-    TOTAL_MARKET_UNIVERSE_CACHE = universe
-    return TOTAL_MARKET_UNIVERSE_CACHE
+    return _index_members('TOTALMARKET')
 
 def get_active_universe_list(univ_type=None):
     u = (univ_type or request.args.get("universe", "FO")).upper()
@@ -1343,6 +1355,9 @@ def _oi_snapshot():
 def fetch_live_upstox_quotes(univ_type="FO"):
     with _QUOTE_FETCH_LOCKS[str(univ_type).upper()]:
         rows = _fetch_equity_quotes(univ_type)
+    return _attach_quote_oi(rows)
+
+def _attach_quote_oi(rows):
     if isinstance(rows, list):
         values = _oi_snapshot()
         fields = ('oi','prevOi','oiContract','oiExpiry','prevOiSource','oiSource','oiPct',
@@ -1353,20 +1368,50 @@ def fetch_live_upstox_quotes(univ_type="FO"):
             enriched.append(dict(row, **{k:info.get(k) for k in fields},
                 oiVerified=info.get('oiPct') is not None and info.get('futuresPricePct') is not None,
                 buildup=info.get('buildup','Unavailable')))
+            enriched[-1].pop('_instrument',None)
         return enriched
     return rows
 
-def _fetch_equity_quotes(univ_type="FO"):
+def _fetch_equity_quotes(univ_type="FO", *, instruments=None):
     global QUOTE_CACHE
     if not UPSTOX_ACCESS_TOKEN or UPSTOX_ACCESS_TOKEN == "YOUR_NEW_TOKEN_HERE":
         return {"error": "Market data temporarily unavailable."}
-    univ_key, target_universe = get_active_universe_list(univ_type)
-    cache_entry = QUOTE_CACHE.setdefault(univ_key, {"data": [], "last_updated": 0})
-    if time.time() - cache_entry["last_updated"] < 5 and cache_entry["data"]:
-        return cache_entry["data"]
-
+    if instruments is not None:
+        # A private selection may reuse public quotes, but never replace a universe cache.
+        target_universe = instruments
+        cache_entry = {}
+    else:
+        univ_key, target_universe = get_active_universe_list(univ_type)
+        if not target_universe and univ_key in _INDEX_FILES:
+            return {"error":"Index list unavailable. Retry in 30 seconds."}
+        cache_entry = QUOTE_CACHE.setdefault(univ_key, {"data": [], "last_updated": 0})
+        if time.time() - cache_entry["last_updated"] < 5 and cache_entry["data"]:
+            return cache_entry["data"]
+    
     futures_oi = {}
     results, chunk_size = [], 100
+    expected = len(target_universe)
+    # Reuse only the same instrument within the existing five-second quote TTL.
+    # Preserve the oldest acquisition time so switching cannot extend freshness.
+    started = time.time()
+    oldest = started
+    shared = {}
+    for other in list(QUOTE_CACHE.values()):
+        stamp = other.get('last_updated',0)
+        if 0 <= started-stamp < 5:
+            for row in other.get('data',[]):
+                if row.get('_instrument'):
+                    shared[(row['symbol'],row['_instrument'])] = (stamp,row)
+    pending = []
+    for item in target_universe:
+        hit = shared.get((item['symbol'],item['isin']))
+        if not hit:
+            pending.append(item)
+            continue
+        stamp,row = hit
+        oldest = min(oldest,stamp)
+        results.append(dict(row,sector=item['sector'],name=item['name'],is_fo=item.get('is_fo',True)))
+    target_universe = pending
     headers = {"Accept": "application/json", "Authorization": f"Bearer {UPSTOX_ACCESS_TOKEN}"}
 
     def fetch_chunk(chunk):
@@ -1412,7 +1457,7 @@ def _fetch_equity_quotes(univ_type="FO"):
                 sparkline_points = generate_sparkline_data(ltp, price_pct)
 
                 chunk_results.append({
-                    "symbol": sym, "name": item["name"], "sector": item.get("sector", "NIFTY 500"),
+                    "_instrument": isin_raw, "symbol": sym, "name": item["name"], "sector": item.get("sector", "NIFTY 500"),
                     "ltp": ltp, "pricePct": price_pct, "openPrice": open_p, "volume": volume, "volMultiplier": round(vol_spike, 2),
                     "oi": oi_info.get("oi"), "prevOi": oi_info.get("prevOi"),
                     "oiContract": oi_info.get("oiContract"), "oiExpiry": oi_info.get("oiExpiry"), "prevOiSource": oi_info.get("prevOiSource"),
@@ -1440,7 +1485,7 @@ def _fetch_equity_quotes(univ_type="FO"):
 
     if results:
         results.sort(key=lambda x: x["momentumScore"], reverse=True)
-        cache_entry["data"], cache_entry["last_updated"] = results, time.time()
+        cache_entry.update(data=results,last_updated=oldest,expected=expected)
         return results
     return {"error": "No market data retrieved."}
 
@@ -1574,6 +1619,12 @@ def zone_strong_stop(o,h,l,c,bias,distal,body_min=0.70):
     return h>l and abs(c-o)/(h-l)>=body_min and ((bias=='DEMAND' and c<o and c<distal) or (bias=='SUPPLY' and c>o and c>distal))
 
 
+def _two_base_rbr_clear(incoming_high, base_high, base_low, departure_close):
+    """Measure continuation beyond resistance, excluding movement inside the base."""
+    clearance = departure_close - max(incoming_high, base_high)
+    return clearance + 1e-10 >= (base_high - base_low) * 0.5
+
+
 def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct=None, *, apply_cmp_filter=True, historical=False):
     """Detect compact 1-2 base zones with one or two confirmed departure candles."""
     zones = []
@@ -1649,7 +1700,16 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         candles = completed_zone_intraday(candles, int(tf[:-6]))
     # Scan the full available history, preserving all independent price levels.
     # Upstox may return newest-first; all structure/retest logic needs oldest-first.
-    candles = sorted({str(c[0]): c for c in candles if len(c) >= 5}.values(), key=lambda c: str(c[0]))
+    def bar_key(c):
+        stamp = candle_stamps[str(c[0])]
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(pytz.timezone('Asia/Kolkata')).replace(tzinfo=None)
+        if tf == 'week': return stamp.date()-timedelta(days=stamp.weekday())
+        if tf == 'month': return (stamp.year,stamp.month)
+        if tf == 'day': return stamp.date()
+        return stamp
+    bars = {bar_key(c): c for c in candles}
+    candles = [bars[k] for k in sorted(bars)]
 
     def metrics(c):
         o, h, l, close = map(float, (c[1], c[2], c[3], c[4]))
@@ -1665,7 +1725,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
         v = m[j]
         # A compact base is a small-bodied candle; 40% of the incoming
         # impulse accommodates small bases without accepting broad candles.
-        return bool(v and v['ratio'] <= 0.40 and v['body'] <= 0.40*leg_body)
+        return bool(v and v['ratio'] <= 0.40+1e-10 and v['body'] <= 0.40*leg_body+1e-10)
 
     # Iterate each leg-in once, count the FULL contiguous base sequence.
     for legin_idx in range(len(candles)-2):
@@ -1705,8 +1765,8 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             merged_body = abs(second['c'] - legout['o'])
             merged_span = max(legout['h'], second['h']) - min(legout['l'], second['l'])
             if (same_direction and first_break and second_break and no_retest
-                    and legout['ratio'] >= 0.60 and round(100*second['ratio']) >= 70
-                    and merged_span > 0 and merged_body/merged_span >= 0.70
+                    and legout['ratio'] >= 0.60-1e-10 and round(100*second['ratio']) >= 70
+                    and merged_span > 0 and merged_body/merged_span >= 0.70-1e-10
                     and merged_body > legin['body']):
                 legout = dict(o=legout['o'], c=second['c'], h=max(legout['h'],second['h']),
                               l=min(legout['l'],second['l']), body=merged_body,
@@ -1715,13 +1775,16 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                 exit_count = 2
         if round(100 * legout['ratio']) < 70 or legout['body'] <= legin['body']:
             continue
-        if base_high-base_low > max(legin['body'], legout['body']):
+        if base_high-base_low > max(legin['body'], legout['body'])+1e-10:
             continue
 
         legin_rally = legin['c'] > legin['o']
         legout_rally = legout['c'] > legout['o']
         if legout_rally:
             bias = 'DEMAND'
+            if legin_rally and num_bases == 2 and not _two_base_rbr_clear(
+                    legin['h'], base_high, base_low, legout['c']):
+                continue
             pattern = 'Rally-Base-Rally' if legin_rally else 'Drop-Base-Rally'
             proximal = max(max(c['o'], c['c']) for c in base)
             distal = base_low
@@ -1809,7 +1872,7 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
             if not incoming or round(100 * incoming['ratio']) < 70 or out['body'] <= incoming['body'] or any(v is None for v in base):
                 continue
             # All base candles must be compact relative to the departing body.
-            if any(v['ratio'] > 0.40 or v['body'] > 0.40 * incoming['body'] for v in base):
+            if not all(compact(j,incoming['body']) for j in range(start,exit_idx)):
                 continue
             base_high = max(v['h'] for v in base)
             base_low = min(v['l'] for v in base)
@@ -1821,6 +1884,9 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
                     continue
                 proximal = max(max(v['o'], v['c']) for v in base)
                 distal = base_low
+                if count == 2 and incoming['c'] > incoming['o'] and not _two_base_rbr_clear(
+                        incoming['h'], base_high, base_low, out['c']):
+                    continue
                 pattern = 'Rally-Base-Rally' if incoming['c'] >= incoming['o'] else 'Drop-Base-Rally'
             else:
                 if out['c'] >= base_low or out['body'] < 1.30 * width:
@@ -2301,7 +2367,7 @@ def fetch_historical_candles(instrument_key, interval):
                 windows = []
                 if stored:
                     try:
-                        last_date = max(pd.to_datetime(c[0], utc=True).date() for c in stored if isinstance(c, (list, tuple)) and len(c)>=6)
+                        last_date = max(date.fromisoformat(str(c[0])[:10]) for c in stored if isinstance(c, (list, tuple)) and len(c)>=6)
                         begin = max(oldest, last_date-timedelta(days=45))
                     except (ValueError, TypeError):
                         begin = max(oldest, today-timedelta(days=65))
@@ -3869,45 +3935,130 @@ def verify_payment():
     db.session.commit()
     return jsonify({'status':'success','redirect':'/terminal'})
 
+def _watch_state(value):
+    # Read legacy comma-separated stars without modifying data on a GET.
+    value=(value or '').strip()
+    if value.startswith('{'):
+        state=json.loads(value)
+        if state.get('version')!=1 or state['active'] not in state['lists']:
+            raise ValueError('Unknown watchlist format')
+        return state
+    symbols=list(dict.fromkeys(x.strip().upper() for x in value.split(',') if x.strip()))
+    return {'version':1,'active':'main','lists':{'main':{'name':'My Watchlist','symbols':symbols}}}
+
+
+def _watch_response(state):
+    lists=state['lists']
+    return jsonify(status='success',active=state['active'],
+                   data=lists[state['active']]['symbols'],
+                   lists=[dict(id=k,name=v['name'],count=len(v['symbols'])) for k,v in lists.items()])
+
+
+_WATCH_MASTER_LOCK=threading.Lock()
+def _watch_instruments():
+    with _WATCH_MASTER_LOCK:
+        master=ALL_NSE_EQ_MAP or load_all_upstox_instruments()
+    stocks={sym:dict(symbol=sym,name=x.get('name') or sym,isin=x['inst_key'],
+                     sector=TARGET_FO_SYMBOLS.get(sym,'NSE'),is_fo=sym in TARGET_FO_SYMBOLS)
+            for sym,x in master.items() if re.fullmatch(r'[A-Z0-9&._~-]{1,50}',sym)}
+    for _,members,_ in list(_INDEX_STATE.values()):
+        for x in members:
+            sym=x['symbol']
+            stocks[sym]=dict(x,sector=TARGET_FO_SYMBOLS.get(sym) or x.get('sector') or 'NSE',is_fo=sym in TARGET_FO_SYMBOLS)
+    stocks.update({x['symbol']:x for x in GLOBAL_MARKET_UNIVERSE})
+    return stocks
+
+
+@app.route('/api/watchlist/search')
+def watchlist_search():
+    if not current_user(): return jsonify(message='Unauthorized'),401
+    q=request.args.get('q','').strip().upper()
+    if not q or len(q)>100: return jsonify(data=[])
+    stocks=_watch_instruments()
+    matches=[x for sym,x in stocks.items() if q in sym or q in x['name'].upper()]
+    matches.sort(key=lambda x:(x['symbol']!=q,not x['symbol'].startswith(q),not x['name'].upper().startswith(q),x['symbol']))
+    return jsonify(data=[dict(symbol=x['symbol'],name=x['name']) for x in matches[:15]],partial=not bool(ALL_NSE_EQ_MAP))
+
+
+@app.route('/api/watchlist/quotes')
+def watchlist_quotes():
+    user=current_user()
+    if not user: return jsonify(message='Unauthorized'),401
+    state=_watch_state(user.watchlist)
+    key=request.args.get('id',state['active'])
+    if key not in state['lists']: return jsonify(message='Watchlist unavailable'),404
+    symbols=state['lists'][key]['symbols']
+    stocks=_watch_instruments() if symbols else {}
+    items=[stocks[x] for x in symbols if x in stocks]
+    rows=_attach_quote_oi(_fetch_equity_quotes(instruments=items)) if items else []
+    return jsonify(id=key,data=rows if isinstance(rows,list) else [])
+
+
 @app.route("/api/watchlist", methods=["GET"])
 def get_watchlist():
-    if not current_user():
-        return jsonify({"status": "error", "message": "Unauthorized"}), 401
-    user = current_user()
-    if not user or not user.watchlist:
-        return jsonify({"status": "success", "data": []})
-    symbols = [s.strip().upper() for s in (user.watchlist or '').split(",") if s.strip()]
-    return jsonify({"status": "success", "data": symbols})
+    user=current_user()
+    if not user: return jsonify(status='error',message='Unauthorized'),401
+    return _watch_response(_watch_state(user.watchlist))
+
 
 @app.route("/api/watchlist/toggle", methods=["POST"])
 @app.route("/api/watchlist/clear", methods=["POST"])
+@app.route("/api/watchlist/create", methods=["POST"])
+@app.route("/api/watchlist/rename", methods=["POST"])
+@app.route("/api/watchlist/select", methods=["POST"])
+@app.route("/api/watchlist/delete", methods=["POST"])
 def toggle_watchlist():
-    user = current_user()
-    if not user: return jsonify(status='error', message='Unauthorized'), 401
-    if not request.is_json or request.headers.get('X-SFP-Watchlist') != '1':
-        return jsonify(status='error', message='Invalid request'), 400
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict): return jsonify(status='error', message='Invalid request'), 400
+    user=current_user()
+    if not user: return jsonify(status='error', message='Unauthorized'),401
+    if not request.is_json or request.headers.get('X-SFP-Watchlist')!='1':
+        return jsonify(status='error',message='Invalid request'),400
+    data=request.get_json(silent=True)
+    if not isinstance(data,dict): return jsonify(status='error',message='Invalid request'),400
+    action=request.path.rsplit('/',1)[-1]
+    def invalid(message):
+        db.session.rollback()
+        return jsonify(status='error',message=message),400
     try:
-        user = User.query.filter_by(id=user.id).with_for_update().first()
-        symbols = list(dict.fromkeys(x.strip().upper() for x in (user.watchlist or '').split(',') if x.strip()))
-        if request.path.endswith('/clear'):
-            symbols = []
-        else:
-            symbol = str(data.get('symbol','')).strip().upper()
-            if not re.fullmatch(r'[A-Z0-9&._ -]{1,50}', symbol):
-                return jsonify(status='error', message='Invalid symbol'), 400
+        symbol=str(data.get('symbol','')).strip().upper()
+        if action=='toggle' and data.get('manual') and data.get('saved') is True:
+            if symbol not in _watch_instruments(): return invalid('Choose a valid NSE stock from the search results.')
+        user=User.query.filter_by(id=user.id).populate_existing().with_for_update().first()
+        state=_watch_state(user.watchlist)
+        lists=state['lists']
+        key=data.get('id',state['active'])
+        if not isinstance(key,str) or key not in lists: return invalid('Watchlist changed. Reopen My Watchlist.')
+        if action in ('create','rename'):
+            name=data.get('name')
+            if not isinstance(name,str) or not 1<=len(name.strip())<=60: return invalid('Enter a name of 1 to 60 characters.')
+            name=name.strip()
+            if any(v['name'].casefold()==name.casefold() and (action=='create' or k!=key) for k,v in lists.items()):
+                return invalid('You already have a watchlist with this name.')
+            if action=='create':
+                key=secrets.token_hex(12)
+                lists[key]={'name':name,'symbols':[]}
+            else: lists[key]['name']=name
+        elif action=='delete':
+            if len(lists)==1: return invalid('Keep at least one watchlist.')
+            del lists[key]
+            key=next(iter(lists))
+        elif action=='clear': lists[key]['symbols']=[]
+        elif action=='toggle':
+            symbols=lists[key]['symbols']
+            if not re.fullmatch(r'[A-Z0-9&._~ -]{1,50}',symbol): return invalid('Invalid symbol')
             if data.get('saved') is True:
                 if symbol not in symbols: symbols.append(symbol)
             elif data.get('saved') is False:
-                symbols = [x for x in symbols if x != symbol]
-            else: return jsonify(status='error', message='Invalid saved state'), 400
-        user.watchlist = ','.join(symbols)
+                if symbol in symbols: symbols.remove(symbol)
+            else: return invalid('Invalid saved state')
+        elif action!='select': return invalid('Invalid action')
+        state['active']=key
+        user.watchlist=json.dumps(state,ensure_ascii=False,separators=(',',':'))
         db.session.commit()
-        return jsonify(status='success', data=symbols)
+        return _watch_response(state)
     except Exception:
         db.session.rollback()
-        return jsonify(status='error', message='Watchlist update failed'), 500
+        app.logger.exception('Watchlist update failed')
+        return jsonify(status='error',message='Watchlist update failed. Please retry.'),500
 
 @app.route("/api/smart-orb", methods=["GET"])
 def get_smart_orb():
@@ -3950,12 +4101,14 @@ def get_smart_orb():
     except Exception:
         return jsonify({"status": "success", "data": []})
 
-ZONE_ALGORITHM_VERSION = 'v32_approved_patterns'
+ZONE_ALGORITHM_VERSION = 'v34_two_base_rbr'
 
 def _zone_store_key(univ_key, tf):
     suffix = ''
     if univ_key == 'FO':
         suffix = ':' + hashlib.sha256(','.join(sorted(r['symbol'] for r in GLOBAL_MARKET_UNIVERSE)).encode()).hexdigest()[:12]
+    if univ_key in _INDEX_FILES:
+        suffix = ':' + _INDEX_STATE.get(univ_key,(0,[], 'pending'))[2]
     return f'{ZONE_ALGORITHM_VERSION}:{univ_key}:{tf}{suffix}'
 
 ZONE_SCAN_LOCKS = {}
@@ -4074,6 +4227,7 @@ def _begin_zone_job(univ_key, tf, target_universe, force=False):
         if job and not job.get('done'):
             return False
         if not force and job:
+            if job.get('missing') and time.time()-job.get('finished',0)<ZONE_INCOMPLETE_RETRY: return False
             if job.get('error') and time.time()-job.get('finished',job['started'])<60: return False
             if not job.get('error') and _zone_result_fresh(tf,job['started'],job.get('missing',0)): return False
         quotes = QUOTE_CACHE.get(univ_key, {})
@@ -4091,6 +4245,7 @@ def _precompute_loop():
                 univ_key, items = get_active_universe_list(universe)
             except Exception as exc:
                 print('Precompute universe:', str(exc)[:120]); continue
+            if not items: continue
             for tf in PRECOMPUTE_TIMEFRAMES:
                 if PRECOMPUTE_STOP.is_set(): return
                 with ZONE_CACHE_LOCK:
@@ -4343,7 +4498,7 @@ def zone_screener():
         tf = 'day'
     univ_key, target_universe = get_active_universe_list()
     if not target_universe:
-        return jsonify(status='error', data=[], done=True, message='Stock universe unavailable. Check instrument master / FO sync.'), 503
+        return jsonify(status='error', data=[], done=True, message='Index list unavailable. Retry in 30 seconds.' if univ_key in _INDEX_FILES else 'Stock universe unavailable. Check instrument master / FO sync.'), 503
     target_universe = zone_universe(target_universe)
     key = (univ_key, tf)
     force_refresh = request.args.get('refresh') == '1'
@@ -4352,7 +4507,13 @@ def zone_screener():
         cached = cache.get(tf)
         age = time.time() - cache['last_updated'].get(tf, 0)
         missing=cache.get('missing',{}).get(tf,0)
-    if cached is None:
+    # During a cold scan only send rows appended since the previous poll.
+    # A different job or a final response always replaces the whole table.
+    with ZONE_JOBS_LOCK:
+        active = ZONE_JOBS.get(key)
+        running = active and not active.get('done')
+        same_job = active and request.args.get('scan') == str(active['started'])
+    if cached is None and not running:
         persisted, updated_at, stored_missing = _stored_zone_snapshot(univ_key, tf)
         if persisted is not None:
             with ZONE_CACHE_LOCK:
@@ -4366,7 +4527,7 @@ def zone_screener():
                 missing=cache.get('missing',{}).get(tf,0)
     if cached is not None:
         stale = not _zone_result_fresh(tf,time.time()-age,missing)
-        if (stale or force_refresh) and request.args.get('snapshot') != '1':
+        if (force_refresh or (stale and not same_job)) and request.args.get('snapshot') != '1':
             _begin_zone_job(univ_key, tf, target_universe, force=force_refresh)
         with ZONE_JOBS_LOCK:
             job = ZONE_JOBS.get(key)
@@ -4378,7 +4539,7 @@ def zone_screener():
                 verified=job.get('verifiedSymbols',set())
                 visible_rows=list(job.get('data',[]))+[dict(z,historyStale=True) for z in cached if z.get('symbol') not in verified]
         return jsonify(status='success', data=_zone_response_rows(visible_rows, univ_key),
-                       done=not refreshing, completed=completed, total=len(target_universe), source='memory',
+                       scan=str(job['started']) if refreshing else None, done=not refreshing, completed=completed, total=len(target_universe), source='memory',
                        stale=stale or refreshing, refreshing=refreshing, message=error, missing=job.get('missing',missing) if job else missing, missingSymbols=job.get('missingSymbols',[]) if job else [],
                        updatedAt=datetime.fromtimestamp(time.time()-age, timezone.utc).isoformat() if age < 1e9 else None)
     if request.args.get('snapshot') == '1':
@@ -4387,7 +4548,17 @@ def zone_screener():
     with ZONE_JOBS_LOCK:
         job = ZONE_JOBS.get(key)
         if job:
-            return jsonify(status='success', data=_zone_response_rows(job['data'], univ_key), done=job['done'], completed=job['completed'], total=job['total'], message=job.get('error'), missing=job.get('missing',0), missingSymbols=job.get('missingSymbols',[]), source='scan')
+            token = str(job['started'])
+            offset = request.args.get('offset',0,type=int)
+            if job['done'] or request.args.get('scan') != token or not 0 <= offset <= len(job['data']):
+                offset = 0
+            rows = job['data'][offset:]
+            progress = dict(scan=token,offset=len(job['data']),append=bool(offset),
+                            done=job['done'],completed=job['completed'],total=job['total'],
+                            message=job.get('error'),missing=job.get('missing',0),
+                            missingSymbols=job.get('missingSymbols',[]),source='scan')
+    if job:
+        return jsonify(status='success', data=_zone_response_rows(rows,univ_key), **progress)
     return jsonify(status='error', data=[], done=True, message='Scan could not start'), 503
 
 @app.route('/api/zone-debug', methods=['GET'])
@@ -4466,6 +4637,9 @@ def zone_debug():
                 if legout['close'] <= max(x['high'] for x in bases): reasons.append('NO_BASE_BREAKOUT_CLOSE')
                 if max(x['high'] for x in bases)-dist > max(legin['body'],legout['body']):
                     reasons.append('BASE_RANGE_TOO_WIDE')
+                if base_count == 2 and legin['close'] > legin['open'] and not _two_base_rbr_clear(
+                        legin['high'], max(x['high'] for x in bases), dist, legout['close']):
+                    reasons.append('TWO_BASE_RBR_INSUFFICIENT_CLEARANCE')
                 rejection_trace.append(dict(proximal=round(prox,2),distal=round(dist,2),
                                             legIn=legin,bases=bases,legOut=legout,
                                             rejectionReasons=reasons or ['CHECK_RETEST_OR_OTHER_FILTERS']))
@@ -4527,6 +4701,9 @@ def _zone_v19_audit(candles, tf, expected_proximal=None, expected_distal=None):
             if n==2 and i+3<len(rows) and rows[i+1]['bodyPct']<=40 and rows[i+2]['bodyPct']<=40 and rows[i+3]['bodyPct']<=40: reasons.append('MORE_THAN_TWO_BASES')
             base_high=max(b['high'] for b in bases)
             if outgoing['close']<=base_high: reasons.append('NO_BASE_BREAKOUT_CLOSE')
+            if n == 2 and incoming['close'] > incoming['open'] and not _two_base_rbr_clear(
+                    incoming['high'], base_high, distal, outgoing['close']):
+                reasons.append('TWO_BASE_RBR_INSUFFICIENT_CLEARANCE')
             if base_high-distal>max(incoming['body'],outgoing['body']): reasons.append('BASE_RANGE_TOO_WIDE')
             if base_high-distal>0.70*outgoing['body']: reasons.append('IMPULSE_ORIGIN_BASE_TOO_WIDE')
             if outgoing['body']<1.30*(base_high-distal): reasons.append('IMPULSE_ORIGIN_DEPARTURE_TOO_SMALL')
@@ -5117,6 +5294,12 @@ def oi_status():
 @app.route("/api/screener", methods=["GET"])
 def screener():
     filter_val, search_val, univ_type = request.args.get("filter", "ALL"), request.args.get("search", "").strip().lower(), request.args.get("universe", "FO").upper()
+    if univ_type == 'FO':
+        _warm_index_lists()
+    if univ_type in _INDEX_FILES and request.args.get('preview')=='1':
+        # Only already loaded lists may be used for a nonblocking preview.
+        until,items,_ = _INDEX_STATE.get(univ_type,(0,[],None))
+        return jsonify(symbols=[x['symbol'] for x in items] if until>time.time() else [])
     stocks = fetch_live_upstox_quotes(univ_type)
     if isinstance(stocks, dict) and "error" in stocks: return jsonify({"status": "error", "message": stocks["error"]})
     top_gainers = [s for s in sorted(stocks, key=lambda x: float(x.get("pricePct", 0)), reverse=True) if float(s.get("pricePct", 0)) > 0][:20]
@@ -5127,7 +5310,9 @@ def screener():
         elif filter_val == "VOL_SHOCKER": filtered = [x for x in filtered if x.get("volMultiplier", 0) >= 1.5]
         else: filtered = [x for x in filtered if x.get("buildup", "").lower() == filter_val.lower()]
     if search_val: filtered = [x for x in filtered if search_val in x["symbol"].lower() or search_val in x["name"].lower()]
-    return jsonify({"status": "success", "universe": univ_type, "timestamp": datetime.now(pytz.timezone("Asia/Kolkata")).strftime("%H:%M:%S"), "count": len(filtered), "data": filtered, "topGainers": top_gainers, "topLosers": top_losers, "sectorSummary": _sector_summary(stocks, univ_type)})
+    snapshot = QUOTE_CACHE.get(univ_type,{})
+    stamp = snapshot.get('last_updated') or time.time()
+    return jsonify({"status": "success", "universe": univ_type, "expected":snapshot.get('expected',len(stocks)), "age":max(0,time.time()-stamp), "timestamp": datetime.fromtimestamp(stamp,pytz.timezone("Asia/Kolkata")).strftime("%H:%M:%S"), "count": len(filtered), "data": filtered, "topGainers": top_gainers, "topLosers": top_losers, "sectorSummary": _sector_summary(stocks, univ_type)})
 
 @app.route("/api/sectors", methods=["GET"])
 def get_sectors():
@@ -5818,21 +6003,55 @@ def _mini_merge(key, unit, rows):
         ordered = [r for r in ordered if str(r[0])[:10] >= cutoff]
     return _mini_aggregate(ordered,unit), bool(bars and connected)
 
+def _mini_latest(rows, today):
+    # Never combine two sessions in a small chart.
+    valid = {str(r[0])[:16]:r[:6] for r in rows if isinstance(r,(tuple,list)) and len(r)>=6
+             and str(today-timedelta(days=25)) <= str(r[0])[:10] <= str(today)}
+    if not valid: return []
+    last=max(valid)[:10]
+    return [valid[k] for k in sorted(valid) if k[:10]==last]
+
+
 def _mini_load(key, unit):
-    today = datetime.now(PULLBACK_IST).date()
+    now = datetime.now(PULLBACK_IST)
+    today = now.date()
     with MINI_LOCK:
         old = MINI_CACHE.get((key,unit), (0,[],False,''))[1]
         hist_day, history = MINI_HISTORY.get(key,(None,[]))
-    errors = []
+    rows = old
+    error = ''
     try:
-        live = _pb_candles(key,1,diagnostic=True)
-        if not live: errors.append('No intraday candles; retrying')
+        before_open = now.weekday()>=5 or (now.hour,now.minute)<(9,15)
+        live = []
+        if not before_open:
+            try:
+                live = _pb_candles(key,1,diagnostic=True)
+            except Exception as exc:
+                app.logger.warning('Mini intraday %s: %s',key,type(exc).__name__)
+        rows = _mini_latest(old + (history if hist_day==today else []) + live,today)
+        # Recheck history across midnight, weekends and holidays. Avoid
+        # downloading a full month for every card on the initial grid.
+        if not rows or (str(rows[-1][0])[:10]<str(today) and hist_day!=today
+                and not any(str(r[0])[:10]==str(today) for r in live)):
+            end=today-timedelta(days=1) if before_open else today
+            url=('https://api.upstox.com/v3/historical-candle/'+urllib.parse.quote(key,safe='')
+                 +'/minutes/1/'+str(end)+'/'+str(today-timedelta(days=10)))
+            if not UPSTOX_ACCESS_TOKEN: raise RuntimeError('No market token')
+            with HISTORY_API_SLOTS:
+                res=HTTP_SESSION.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(5,15))
+            if res.status_code!=200: raise RuntimeError('Historical HTTP '+str(res.status_code))
+            recent=res.json().get('data',{}).get('candles',[]) or []
+            rows=_mini_latest(rows+recent,today)
+            if not recent: error='No candles available · retrying'
+        elif not live and not before_open:
+            error='Intraday unavailable · retrying'
+        if not rows: error='No candles available · retrying'
     except Exception as exc:
-        live=[]; errors.append('Intraday unavailable; retrying'); app.logger.warning('Mini intraday %s: %s',key,str(exc)[:200])
-    merged={str(r[0])[:16]:r[:6] for r in old+live if len(r)>=6 and str(r[0])[:10]>=str(today)}
-    rows=[merged[k] for k in sorted(merged)]
-    with MINI_LOCK:
-        MINI_CACHE[(key,unit)] = (time.time(),rows,False,'; '.join(errors))
+        error='Feed unavailable · retrying'
+        app.logger.warning('Mini chart %s: %s',key,type(exc).__name__)
+    finally:
+        with MINI_LOCK:
+            MINI_CACHE[(key,unit)] = (time.time(),rows,False,error)
 
 def _mini_history_load(key, today):
     try:
@@ -5883,7 +6102,8 @@ def mover_mini_charts():
     _mini_stream_ensure([mapping[s] for s in symbols if s in mapping])
     out = {}
     now = time.time()
-    today = datetime.now(PULLBACK_IST).date()
+    local = datetime.now(PULLBACK_IST)
+    today = local.date()
     expanded = request.args.get('history') == '1' and len(symbols)==1
     for symbol in symbols:
         key = mapping.get(symbol)
@@ -5893,7 +6113,10 @@ def mover_mini_charts():
         ck = (key,1)
         with MINI_LOCK:
             stamp, rows, busy, error = MINI_CACHE.get(ck,(0,[],False,''))
-            if not busy and now-stamp >= (15 if not rows else 30):
+            outside = local.weekday()>=5 or (local.hour,local.minute)<(9,15) or (local.hour,local.minute)>=(15,40)
+            ttl = 60 if error or not rows else (1800 if outside else 30)
+            if not busy and (now-stamp >= ttl or datetime.fromtimestamp(stamp,PULLBACK_IST).date()!=today):
+                busy = True
                 MINI_CACHE[ck] = (stamp,rows,True,error)
                 MINI_POOL.submit(_mini_load,key,1)
         history_ready = False
@@ -5906,7 +6129,10 @@ def mover_mini_charts():
                     MINI_HISTORY_POOL.submit(_mini_history_load,key,today)
             rows = history + rows if history_ready else rows
         rows, streaming = _mini_merge(key,unit,rows)
-        if not expanded: rows = [r for r in rows if str(r[0])[:10]==str(today)]
+        if not expanded: rows = _mini_latest(rows,today)
+        if rows and str(rows[-1][0])[:10]<str(today):
+            streaming = False
+            error = 'Previous trading session'
         out[symbol] = {'candles':rows,'updated':stamp,'error':error,'streaming':streaming,'history_ready':history_ready,'loading':busy}
     return jsonify(out)
 
@@ -6118,7 +6344,7 @@ def support_chat():
         (r'chart|gocharting', 'Select a stock name to open its linked chart, or use the mini chart where available. Choose a chart timeframe and expand for a larger view. If the chart is blank, check the instrument and try again after data loads.'),
         (r'otp|password|login|verify|verification|signup', 'Check your email inbox and spam folder for the verification code. Codes expire after five minutes. For an existing verified account use Sign in; use Forgot password if needed. Never share your OTP or password in chat.'),
         (r'telegram|whatsapp|alert', 'Open Alerts settings and connect the available channel. Enable your chosen alert types, save consent and check delivery history. A saved alert does not guarantee delivery if the notification service or worker is unavailable.'),
-        (r'watchlist|wishlist|star', 'Use the star beside a stock to add it to Watchlist. Open Watchlist to review or remove saved stocks. Clear All removes the saved list; changing a scanner filter should not clear it.'),
+        (r'watchlist|wishlist|star', 'Open My Watchlist to create or rename a list. Search by company or NSE symbol and select Add. Stars save to your active list. Clear stocks keeps the list name.'),
         (r'logout|sign out', 'Click Logout in the sidebar once. This ends your current device session. If it does not finish, check your connection and retry; do not share your credentials.'),
         (r'zone|demand|supply', 'Open Demand & Supply, choose the universe and timeframe, and use the pattern and Fresh/Tested filters. Demand zones describe areas of prior upward movement; supply zones describe prior downward movement. Compare the zone boundaries and CMP distance. These are informational observations, not guaranteed support or resistance.'),
         (r'\b(buy|sell|target|recommend|signal)\b|konala|ammala', 'I can explain the scanner and its indicators, but I cannot recommend a specific trade, target or guaranteed return. Ask about the meaning of a scanner field or setup.'),
@@ -6130,7 +6356,46 @@ def support_chat():
 
 # Index options: observed aggregate OI snapshots, never synthetic history.
 INDEX_OI_KEYS={'NIFTY':'NSE_INDEX|Nifty 50','BANKNIFTY':'NSE_INDEX|Nifty Bank','SENSEX':'BSE_INDEX|SENSEX'}
-INDEX_OI_LOCK=threading.Lock()
+INDEX_OI_LOCK={k:threading.Lock() for k in INDEX_OI_KEYS}
+_OI_PENDING={}
+_OI_PENDING_LOCK=threading.Lock()
+_OI_POOL=concurrent.futures.ThreadPoolExecutor(max_workers=3)
+
+def _oi_run(selection,job):
+    with app.app_context():
+        try:
+            response=app.make_response(index_oi_collect(*selection,progress=job))
+            result=(response.get_json(),response.status_code)
+        except Exception:
+            app.logger.exception('Options snapshot failed')
+            result=({'message':'Options snapshot unavailable'},503)
+        with _OI_PENDING_LOCK:
+            job.update(result=result,finished=time.time())
+
+def _oi_poll(name,expiry,tf,seen=None):
+    if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'):
+        return jsonify(message='Invalid index or interval'),400
+    if expiry:
+        try: expiry=date.fromisoformat(expiry).isoformat()
+        except ValueError: return jsonify(message='Invalid expiry'),400
+    selection=(name,expiry,tf)
+    with _OI_PENDING_LOCK:
+        now=time.time()
+        for k,v in list(_OI_PENDING.items()):
+            if 'finished' in v and now-v['finished']>=12: del _OI_PENDING[k]
+        job=_OI_PENDING.get(selection)
+        if not job:
+            if len(_OI_PENDING)>=36: return jsonify(message='Options queue busy'),503
+            job={'started':now,'stage':'Queued for options data'}
+            _OI_PENDING[selection]=job
+            _OI_POOL.submit(_oi_run,selection,job)
+        if 'result' in job:
+            payload,status=job['result']
+            return jsonify(payload),status
+        snapshot=job.get('snapshot')
+        if snapshot and str(snapshot['updated'])==seen: snapshot=None
+        return jsonify(pending=True,stage=job['stage'],elapsed=int(now-job['started']),snapshot=snapshot),202
+
 INDEX_OI_CACHE={}
 def index_oi_get(path,params=None):
     r=HTTP_SESSION.get('https://api.upstox.com/v2/'+path,params=params,headers={'Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN,'Accept':'application/json'},timeout=(5,12))
@@ -6141,7 +6406,9 @@ def index_oi_get(path,params=None):
 def index_oi_api():
     u=current_user()
     if not u or not active_subscription(u): return jsonify(message='Access required'),403
-    return index_oi_collect(request.args.get('index','NIFTY'),request.args.get('expiry',''),request.args.get('tf','5'))
+    args=(request.args.get('index','NIFTY'),request.args.get('expiry',''),request.args.get('tf','5'))
+    if request.args.get('progress')=='1': return _oi_poll(*args,seen=request.args.get('seen'))
+    return index_oi_collect(*args)
 
 def index_oi_top_rows(rows,spot):
     top=sorted(rows,key=lambda x:x['ce']+x['pe'],reverse=True)[:5]
@@ -6149,11 +6416,129 @@ def index_oi_top_rows(rows,spot):
     if atm and atm not in top: top[-1]=atm
     return [dict(x,atm=(x is atm)) for x in sorted(top,key=lambda x:x['strike'])]
 
-def index_oi_collect(name,expiry='',tf='5',record_only=False):
+_OI_PRICE_LOCKS = {name:threading.Lock() for name in INDEX_OI_KEYS}
+_OI_PRICE_CACHE = {}
+
+def _oi_price_bars(raw, minutes, now, native=False):
+    """Normalize feed timestamps to IST, then aggregate from 09:15 each session."""
+    ist=pytz.timezone('Asia/Kolkata')
+    now=now.astimezone(ist)
+    points={}
+    for row in raw:
+        try:
+            dt=datetime.fromisoformat(str(row[0]).replace('Z','+00:00'))
+            dt=ist.localize(dt) if dt.tzinfo is None else dt.astimezone(ist)
+            offset=dt.hour*60+dt.minute-555
+            if dt>now or offset<0 or offset>=375 or dt.second or dt.microsecond: continue
+            if native and offset%minutes: continue
+            o,h,l,c=map(float,row[1:5])
+            if not (0<l<=min(o,c)<=max(o,c)<=h and math.isfinite(h)): continue
+            points[dt]=(o,h,l,c)
+        except (ValueError,IndexError,TypeError,OverflowError): continue
+    if not points: return []
+    latest=max(points).date()
+    grouped={}
+    for dt in sorted(points):
+        start=dt-timedelta(minutes=(dt.hour*60+dt.minute-555)%minutes)
+        o,h,l,c=points[dt]
+        bar=grouped.setdefault(start,dict(time=int(start.timestamp()),open=o,high=h,low=l,close=c,samples=0))
+        bar.update(high=max(bar['high'],h),low=min(bar['low'],l),close=c,samples=bar['samples']+1)
+    ema={}; result=[]; prior_end=None
+    for i,(start,bar) in enumerate(grouped.items(),1):
+        end=min(start+timedelta(minutes=minutes),start.replace(hour=15,minute=30))
+        bar['forming']=end>now
+        gap=(start!=prior_end if prior_end and prior_end.date()==start.date() else (start.hour,start.minute)!=(9,15))
+        samples=bar.pop('samples')
+        bar['incomplete']=gap or (not native and samples<int((min(now,end)-start).total_seconds()//60))
+        prior_end=end
+        for n in (9,20):
+            prev=ema.get(n,bar['close'])
+            ema[n]=prev+2.0/(n+1)*(bar['close']-prev)
+            if i>=n: bar['ema'+str(n)]=ema[n]
+        if start.date()==latest: result.append(bar)
+    if result and prior_end+timedelta(minutes=1) <= min(now,prior_end.replace(hour=15,minute=30)):
+        result[-1]['incomplete']=True
+    return result
+
+def _oi_index_price(name,tf):
+    """Use the newest real session, including before the next open."""
+    key=INDEX_OI_KEYS[name]
+    unit=int(tf)
+    ist=pytz.timezone('Asia/Kolkata')
+    with _OI_PRICE_LOCKS[name]:
+        now=datetime.now(ist)
+        today=now.date()
+        expected=today if (now.hour,now.minute)>=(9,15) else today-timedelta(days=1)
+        while expected.weekday()>=5: expected-=timedelta(days=1)
+        cache=_OI_PRICE_CACHE.setdefault((name,unit),dict(history=[],recent=[],fallback=[]))
+        if cache.get('expected')!=expected or cache.get('date')!=today:
+            cache.update(expected=expected,date=today,next=0,retry=0)
+        refresh=time.time()>=cache.get('next',0)
+        if refresh:
+            try:
+                recent=_pb_candles(key,unit,diagnostic=True)
+            except Exception as exc:
+                app.logger.warning('Index intraday candles unavailable: %s',type(exc).__name__)
+                recent=[]
+            cache['failed']=not bool(recent)
+            if recent:
+                cache['recent']=recent
+            cache['next']=time.time()+15
+        history_due=time.time()>=cache.get('retry',0)
+        if history_due:
+            try:
+                url=('https://api.upstox.com/v3/historical-candle/'+urllib.parse.quote(key,safe='')
+                     +'/minutes/'+str(unit)+'/'+str(today)+'/'+str(today-timedelta(days=21)))
+                with HISTORY_API_SLOTS:
+                    resp=HTTP_SESSION.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(5,13))
+                resp.raise_for_status()
+                history=resp.json().get('data',{}).get('candles') or []
+                if history: cache['history']=history
+            except Exception as exc:
+                app.logger.warning('Index history unavailable: %s',type(exc).__name__)
+            cache['retry']=time.time()+60
+        now=datetime.now(ist)
+        bars=_oi_price_bars(cache['history']+cache['recent'],unit,now,native=True)
+        def session(rows):
+            return datetime.fromtimestamp(rows[-1]['time'],ist).date() if rows else date.min
+        # Recover a missing session from the minute stream when available.
+        if unit>1 and (session(bars)<expected or bars[-1]['incomplete']):
+            if refresh:
+                try:
+                    raw=_pb_candles(key,1,diagnostic=True)
+                    now=datetime.now(ist)
+                    minute_bars=_oi_price_bars(raw,unit,now)
+                    if minute_bars and session(minute_bars)>=session(cache['fallback']):
+                        cache['fallback']=minute_bars
+                except Exception as exc:
+                    app.logger.warning('Index minute fallback unavailable: %s',type(exc).__name__)
+            alt=cache['fallback']
+            if alt and (not bars or alt[-1]['time']>bars[-1]['time']):
+                supplement=[b for b in alt if not bars or b['time']>bars[-1]['time']]
+                converted=[[datetime.fromtimestamp(b['time'],ist).isoformat(),b['open'],b['high'],b['low'],b['close']] for b in supplement]
+                bars=_oi_price_bars(cache['history']+cache['recent']+converted,unit,now,native=True)
+                gaps={b['time'] for b in supplement if b['incomplete']}
+                for b in bars:
+                    if b['time'] in gaps: b['incomplete']=True
+        # Keep the last verified chart during temporary feed regressions.
+        saved=cache.get('display',[])
+        regressed=bool(saved and (not bars or saved[-1]['time']>bars[-1]['time']))
+        if regressed: bars=saved
+        else: cache['display']=bars
+        during=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30)
+        stale=regressed or session(bars)<expected or bars[-1]['incomplete'] or (during and cache.get('failed',False))
+        if bars and not stale and cache['history'] and history_due:
+            cache['retry']=time.time()+900
+        elif stale:
+            cache['retry']=min(cache['retry'],time.time()+60)
+        return bars,stale
+
+def index_oi_collect(name,expiry='',tf='5',record_only=False,progress=None):
     if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'): return jsonify(message='Invalid selection'),400
     key=INDEX_OI_KEYS[name]; now=datetime.now(pytz.timezone('Asia/Kolkata')); day=now.date().isoformat()
     try:
-        with INDEX_OI_LOCK:
+        with INDEX_OI_LOCK[name]:
+            if progress is not None: progress['stage']='Checking available expiries'
             ck=('contracts',name); cached=INDEX_OI_CACHE.get(ck)
             if not cached or time.time()-cached[0]>300:
                 cached=(time.time(),index_oi_get('option/contract',{'instrument_key':key})); INDEX_OI_CACHE[ck]=cached
@@ -6161,6 +6546,7 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
             if not expiries: raise ValueError('No available expiries')
             expiry=expiry or expiries[0]
             if expiry not in expiries: return jsonify(message='Expiry unavailable'),400
+            if progress is not None: progress['stage']='Loading option chain · '+expiry
             ck=('chain',name,expiry); cached=INDEX_OI_CACHE.get(ck)
             if not cached or time.time()-cached[0]>=15:
                 chain=index_oi_get('option/chain',{'instrument_key':key,'expiry_date':expiry})
@@ -6201,35 +6587,24 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
                     if bucket not in chart: chart[bucket]=dict(time=bucket,open=v,high=v,low=v,close=v)
                     else:
                         b=chart[bucket]; b['high']=max(b['high'],v); b['low']=min(b['low'],v); b['close']=v
-        price=[]
-        try:
-            try:
-                raw=_pb_candles(key,int(tf),diagnostic=True)
-            except Exception:
-                raw=[]
-            if not raw:
-                url='https://api.upstox.com/v3/historical-candle/'+urllib.parse.quote(key,safe='')+'/minutes/'+tf+'/'+day+'/'+str(now.date()-timedelta(days=10))
-                with HISTORY_API_SLOTS:
-                    resp=HTTP_SESSION.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(5,13))
-                resp.raise_for_status()
-                raw=resp.json().get('data',{}).get('candles',[])
-            if raw:
-                latest=max(str(x[0])[:10] for x in raw)
-                raw=sorted((x for x in raw if str(x[0])[:10]==latest),key=lambda x:x[0])
-            valid={}
-            for x in raw:
-                dt=datetime.fromisoformat(x[0]); dt=dt.astimezone(pytz.timezone('Asia/Kolkata')) if dt.tzinfo else pytz.timezone('Asia/Kolkata').localize(dt)
-                if not (9,15)<=(dt.hour,dt.minute)<(15,30): continue
-                vals=list(map(float,x[1:5]))
-                if not all(math.isfinite(v) and v>0 for v in vals): continue
-                t=int(dt.timestamp()); valid[t]=dict(time=t,open=vals[0],high=vals[1],low=vals[2],close=vals[3])
-            price=[valid[t] for t in sorted(valid)]
-        except Exception as exc: app.logger.warning('Index price candles unavailable: %s',type(exc).__name__)
         spot=next((float(x['spot']) for x in rows if isinstance(x.get('spot'),(int,float)) and math.isfinite(x['spot']) and x['spot']>0),None)
-        return jsonify(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=price,updated=stamp,source='Market snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
+        snapshot=dict(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=[],price_stale=True,price_tf=int(tf),updated=stamp,source='Market snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
+        if progress is not None:
+            with _OI_PENDING_LOCK:
+                progress.update(snapshot=snapshot,stage='Options ready · loading index candles')
+        price=[]; price_stale=True
+        try:
+            price,price_stale=_oi_index_price(name,tf)
+        except Exception as exc:
+            app.logger.warning('Index price candles unavailable: %s',type(exc).__name__)
+        return jsonify(dict(snapshot,price=price,price_stale=price_stale))
     except Exception as e:
         db.session.rollback(); app.logger.warning('Index OI unavailable: %s',type(e).__name__)
-        return jsonify(message='Market data temporarily unavailable.'),503
+        code=getattr(getattr(e,'response',None),'status_code',None)
+        msg={401:'Broker session expired. Reconnect the market data feed.',403:'Broker denied options access.',429:'Broker request limit reached.'}.get(code)
+        if isinstance(e,requests.Timeout): msg='Broker request timed out.'
+        if str(e) in ('No available expiries','Incomplete chain','Invalid OI'): msg=str(e)
+        return jsonify(message=msg or 'Option chain unavailable from the market feed.'),503
 
 
 def index_oi_background():
@@ -6326,7 +6701,7 @@ def _analytics_replay(candles,symbol,sector,tf,body_min=0.70):
 # Only simulated entries/zone formations in the report window are counted.
 SFP_ANALYTICS_CACHE_DIR = Path(os.getenv('SFP_ANALYTICS_CACHE_DIR', os.path.join(basedir, '.sfp-zone-analytics')))
 SFP_ANNUAL_JOB = None
-SFP_ANNUAL_VERSION = 'location-execution-v6-coverage'
+SFP_ANNUAL_VERSION = 'location-execution-v7-two-base-rbr'
 SFP_ANNUAL_BAR_VERSION = 'annual-v2'
 SFP_ANNUAL_TARGETS = ('rr2','opposite','ema20','any')
 SFP_ANNUAL_STATUSES = ('TARGET_HIT','STOP_CLOSED','ACTIVE','NOT_TRIGGERED','UNAVAILABLE','AMBIGUOUS')
@@ -6771,6 +7146,7 @@ def _annual_worker(job,items,force=False):
             symbol=item['symbol']; instrument=item['isin']; sector=item.get('sector','')
             todo=[tf for tf in phase if (tf,symbol) not in existing or existing[(tf,symbol)]=='missing' or force]
             if not todo: return
+            with SFP_ANALYTICS_LOCK: job['active'].add(symbol)
             data={}; errors={}; intraday_gaps={}; intraday_errors=[]
             for source in ('day','week','month'):
                 if source!='day' and not (set(todo)&({'week','quarter'} if source=='week' else {'month','quarter','halfyear'})): continue
@@ -6842,9 +7218,15 @@ def _annual_worker(job,items,force=False):
                     app.logger.info('Zone replay %s %s detected=%s entered=%s', symbol, tf, dict(Counter(z['z']['pattern'] for z in catalog(tf)['zones'])), dict(Counter(r['pattern'] for r in rows)))
                 except Exception as e: coverage='missing'; note=str(e)[:180]; rows=[]
                 _annual_store(path,tf,symbol,coverage,first,last,note,rows,diagnostics)
+                with SFP_ANALYTICS_LOCK:
+                    job['checked']+=1
+                    job['lastProgress']=time.time()
+            with SFP_ANALYTICS_LOCK: job['active'].discard(symbol)
         # Complete higher timeframes for the entire universe before expensive intraday downloads.
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             for phase in (('month','quarter','halfyear'), ('day','week')):
+                with SFP_ANALYTICS_LOCK:
+                    job['stage']='Monthly, quarterly and half-yearly' if 'month' in phase else 'Daily and weekly · intraday history'
                 for future in concurrent.futures.as_completed(
                         [pool.submit(work,item,phase) for item in items]):
                     future.result()
@@ -6886,6 +7268,7 @@ def _annual_get_job(refresh=False):
         path=SFP_ANALYTICS_CACHE_DIR/(key+'.sqlite3'); _annual_init(path)
         with _annual_connect(path) as con: count=con.execute('SELECT COUNT(*) FROM scan').fetchone()[0]
         job={'key':key,'path':path,'start':start,'end':end,'instruments':len(items),'total':len(items)*len(SFP_ANALYTICS_TFS),'done':False,'finished':0}
+        job.update(stage='Preparing history',active=set(),lastProgress=time.time(),checked=0,rebuilding=refresh)
         SFP_ANNUAL_JOB=job
         if count>=job['total'] and not refresh: job.update(done=True,finished=time.time())
         else: threading.Thread(target=_annual_worker,args=(job,items,refresh),name='sfp-annual-zones',daemon=True).start()
@@ -6913,8 +7296,12 @@ def sfp_zone_analytics():
             page=min(page,max(0,(n-1)//100))
             rows=[json.loads(r[0]) for r in con.execute('SELECT payload FROM result'+where+' ORDER BY event DESC,symbol,tf LIMIT 100 OFFSET ?',args+[page*100])]
         completed=sum(x['full']+x['partial']+x['missing'] for x in coverage.values())
-        public_coverage={tf:{'available':v['full']+v['partial'],'diagnostics':v['diagnostics']} for tf,v in coverage.items()}
-        return jsonify(status='success',start=job['start'].isoformat(),end=job['end'].isoformat(),instruments=job['instruments'],total=job['total'],done=job['done'],error=job.get('error'),completed=completed,summary=summary,coverage=public_coverage,rows=rows,rowCount=n,page=page)
+        with SFP_ANALYTICS_LOCK:
+            progress=dict(stage=job['stage'],active=sorted(job['active']) if not job['done'] else [],
+                          idleSeconds=max(0,int(time.time()-job['lastProgress'])),rebuilding=job['rebuilding'],
+                          checked=job['checked'] if job['rebuilding'] else completed)
+        public_coverage={tf:{'missing':v['missing'],'partial':v['partial'],'available':v['full']+v['partial'],'diagnostics':v['diagnostics']} for tf,v in coverage.items()}
+        return jsonify(status='success',start=job['start'].isoformat(),end=job['end'].isoformat(),instruments=job['instruments'],total=job['total'],done=job['done'],error=job.get('error'),completed=completed,progress=progress,summary=summary,coverage=public_coverage,rows=rows,rowCount=n,page=page)
     except ValueError as e: return jsonify(status='error',message=str(e)),400
     except Exception:
         app.logger.exception('Annual report request failed'); return jsonify(status='error',message='Annual report unavailable'),503

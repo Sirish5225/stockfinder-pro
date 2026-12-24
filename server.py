@@ -6521,6 +6521,7 @@ def index_oi_api():
     expiry=request.args.get('expiry','')
     tf=request.args.get('tf','5')
     summary=request.args.get('summary')=='1'
+    separate=request.args.get('separate_price')=='1'
     if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'):
         return jsonify(message='Invalid selection'),400
     # Authentication is complete. Release the DB connection before broker IO.
@@ -6530,7 +6531,7 @@ def index_oi_api():
         if saved:
             saved['price_tf']=int(tf)
             return jsonify(saved)
-    return index_oi_collect(name,expiry,tf,summary=summary)
+    return index_oi_collect(name,expiry,tf,summary=summary,separate=separate)
 
 def index_oi_top_rows(rows,spot):
     top=sorted(rows,key=lambda x:x['ce']+x['pe'],reverse=True)[:5]
@@ -6582,77 +6583,69 @@ def _oi_price_bars(raw, minutes, now, native=False):
         result[-1]['incomplete']=True
     return result
 
+def _oi_candles(key,unit,history=False):
+    # Dedicated index feed. Stock scans and mini charts have separate queues.
+    path='https://api.upstox.com/v3/historical-candle/'
+    part=urllib.parse.quote(key,safe='')+'/minutes/'+str(unit)
+    if history:
+        today=datetime.now(pytz.timezone('Asia/Kolkata')).date()
+        url=path+part+'/'+str(today)+'/'+str(today-timedelta(days=21))
+    else:
+        url=path+'intraday/'+part
+    response=_OI_HTTP.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(3,6))
+    response.raise_for_status()
+    return (response.json().get('data') or {}).get('candles') or []
+
 def _oi_index_price(name,tf):
-    """Use the newest real session, including before the next open."""
     key=INDEX_OI_KEYS[name]
     unit=int(tf)
     ist=pytz.timezone('Asia/Kolkata')
     with _OI_PRICE_LOCKS[name]:
         now=datetime.now(ist)
         today=now.date()
-        expected=today if (now.hour,now.minute)>=(9,15) else today-timedelta(days=1)
-        while expected.weekday()>=5: expected-=timedelta(days=1)
-        cache=_OI_PRICE_CACHE.setdefault((name,unit),dict(history=[],recent=[],fallback=[]))
-        if cache.get('expected')!=expected or cache.get('date')!=today:
-            cache.update(expected=expected,date=today,next=0,retry=0)
-        refresh=time.time()>=cache.get('next',0)
-        if refresh:
+        live=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30)
+        cache=_OI_PRICE_CACHE.setdefault((name,unit),{})
+        if cache.get('date')!=today:
+            cache.update(date=today,next=0,retry=0,history=[])
+        if time.time()<cache.get('next',0):
+            return cache.get('display',[]),cache.get('stale',True)
+        def fetch(n,history=False):
             try:
-                recent=_pb_candles(key,unit,diagnostic=True)
+                return _oi_candles(key,n,history)
             except Exception as exc:
-                app.logger.warning('Index intraday candles unavailable: %s',type(exc).__name__)
-                recent=[]
-            cache['failed']=not bool(recent)
-            if recent:
-                cache['recent']=recent
-            cache['next']=time.time()+15
-        history_due=time.time()>=cache.get('retry',0)
-        if history_due:
-            try:
-                url=('https://api.upstox.com/v3/historical-candle/'+urllib.parse.quote(key,safe='')
-                     +'/minutes/'+str(unit)+'/'+str(today)+'/'+str(today-timedelta(days=21)))
-                with HISTORY_API_SLOTS:
-                    resp=HTTP_SESSION.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(5,13))
-                resp.raise_for_status()
-                history=resp.json().get('data',{}).get('candles') or []
-                if history: cache['history']=history
-            except Exception as exc:
-                app.logger.warning('Index history unavailable: %s',type(exc).__name__)
-            cache['retry']=time.time()+60
-        now=datetime.now(ist)
-        bars=_oi_price_bars(cache['history']+cache['recent'],unit,now,native=True)
-        def session(rows):
-            return datetime.fromtimestamp(rows[-1]['time'],ist).date() if rows else date.min
-        # Recover a missing session from the minute stream when available.
-        if unit>1 and (session(bars)<expected or bars[-1]['incomplete']):
-            if refresh:
-                try:
-                    raw=_pb_candles(key,1,diagnostic=True)
-                    now=datetime.now(ist)
-                    minute_bars=_oi_price_bars(raw,unit,now)
-                    if minute_bars and session(minute_bars)>=session(cache['fallback']):
-                        cache['fallback']=minute_bars
-                except Exception as exc:
-                    app.logger.warning('Index minute fallback unavailable: %s',type(exc).__name__)
-            alt=cache['fallback']
-            if alt and (not bars or alt[-1]['time']>bars[-1]['time']):
-                supplement=[b for b in alt if not bars or b['time']>bars[-1]['time']]
-                converted=[[datetime.fromtimestamp(b['time'],ist).isoformat(),b['open'],b['high'],b['low'],b['close']] for b in supplement]
-                bars=_oi_price_bars(cache['history']+cache['recent']+converted,unit,now,native=True)
-                gaps={b['time'] for b in supplement if b['incomplete']}
+                code=getattr(getattr(exc,'response',None),'status_code',None)
+                app.logger.warning('Index price %s %sm history=%s HTTP=%s error=%s',name,n,history,code,type(exc).__name__)
+                return []
+        def latest(bars):
+            return datetime.fromtimestamp(bars[-1]['time'],ist).date() if bars else date.min
+        def lagging(bars):
+            return not bars or latest(bars)<today or (live and now.timestamp()-bars[-1]['time']>unit*60+75)
+        recent=fetch(unit)
+        bars=_oi_price_bars(recent,unit,now,native=True)
+        minute=[]
+        if unit>1 and (not bars or (live and (lagging(bars) or bars[-1]['incomplete'] or not bars[-1]['forming']))):
+            minute=_oi_price_bars(fetch(1),unit,now)
+        # First paint uses intraday data. Fetch longer EMA history on a later refresh.
+        if time.time()>=cache.get('retry',0) and (not (bars or minute) or cache.get('display')):
+            hist=fetch(unit,True)
+            if hist: cache['history']=hist
+            cache['retry']=time.time()+(900 if hist else 60)
+        native=cache.get('history',[])+recent
+        bars=_oi_price_bars(native,unit,now,native=True)
+        if minute and latest(minute)>=latest(bars):
+            existing={b['time'] for b in bars}
+            extra=[b for b in minute if b['time'] not in existing]
+            if extra:
+                merged=native+[[datetime.fromtimestamp(b['time'],ist).isoformat(),b['open'],b['high'],b['low'],b['close']] for b in extra]
+                bars=_oi_price_bars(merged,unit,now,native=True)
+                gaps={b['time'] for b in extra if b['incomplete']}
                 for b in bars:
-                    if b['time'] in gaps: b['incomplete']=True
-        # Keep the last verified chart during temporary feed regressions.
+                    if b['time'] in gaps:b['incomplete']=True
         saved=cache.get('display',[])
         regressed=bool(saved and (not bars or saved[-1]['time']>bars[-1]['time']))
         if regressed: bars=saved
-        else: cache['display']=bars
-        during=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30)
-        stale=regressed or session(bars)<expected or bars[-1]['incomplete'] or (during and cache.get('failed',False))
-        if bars and not stale and cache['history'] and history_due:
-            cache['retry']=time.time()+900
-        elif stale:
-            cache['retry']=min(cache['retry'],time.time()+60)
+        stale=regressed or lagging(bars) or bool(bars and bars[-1]['incomplete'])
+        cache.update(display=bars,stale=stale,next=time.time()+(8 if live or not bars else 60))
         return bars,stale
 
 # Chart history is optional. Never queue the option chain behind the D&S scan.
@@ -6687,7 +6680,24 @@ def _oi_chart_for_response(name, tf):
     with _OI_CHART_GUARD:
         return _OI_CHART_LAST.get(key,[]), True
 
-def index_oi_collect(name,expiry='',tf='5',record_only=False,summary=False):
+@app.route('/api/index-price')
+def index_price_api():
+    if not active_subscription(current_user()):
+        return jsonify(message='Access required'),403
+    name=request.args.get('index','NIFTY')
+    tf=request.args.get('tf','5')
+    if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'):
+        return jsonify(message='Invalid index or interval'),400
+    db.session.remove()
+    bars,stale=_oi_chart_for_response(name,tf)
+    with _OI_CHART_GUARD:
+        task=_OI_CHART_TASKS.get((name,tf))
+        pending=bool(task and not task.done())
+    if not bars and not pending:
+        return jsonify(message='No index candles returned by the feed'),503
+    return jsonify(index=name,price_tf=int(tf),price=bars,price_stale=stale,pending=pending),202 if not bars else 200
+
+def index_oi_collect(name,expiry='',tf='5',record_only=False,summary=False,separate=False):
     if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'): return jsonify(message='Invalid selection'),400
     key=INDEX_OI_KEYS[name]; now=datetime.now(pytz.timezone('Asia/Kolkata')); day=now.date().isoformat()
     try:
@@ -6764,7 +6774,7 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False,summary=False):
         snapshot=dict(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=[],price_stale=True,price_tf=int(tf),updated=stamp,source='Market snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
         price=[]; price_stale=True
         try:
-            price,price_stale=_oi_chart_for_response(name,tf)
+            if not separate: price,price_stale=_oi_chart_for_response(name,tf)
         except Exception as exc:
             app.logger.warning('Index price candles unavailable: %s',type(exc).__name__)
         return jsonify(dict(snapshot,price=price,price_stale=price_stale))

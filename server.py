@@ -652,6 +652,11 @@ class _CandleStore:
                 self.entries[key] = (meta, packed, size)
                 self.used += size
 
+    def metadata(self, key):
+        with CANDLE_CACHE_LOCK:
+            entry = self.entries.get(key)
+            return dict(entry[0]) if entry else {}
+
     def get(self, key, default=None):
         entry = self.entries.get(key)
         if entry is None:
@@ -1386,6 +1391,8 @@ def _actual_futures_oi_impl():
 _OI_REFRESH_LOCK = threading.Lock()
 _OI_RETRY_AT = 0.0
 _QUOTE_FETCH_LOCKS = defaultdict(threading.Lock)
+# One bounded pool for all lists and private watchlists in this process.
+_QUOTE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4,thread_name_prefix='quotes')
 
 def _actual_futures_oi():
     with _OI_REFRESH_LOCK:
@@ -1409,7 +1416,8 @@ def _oi_snapshot():
         return values
 
 def fetch_live_upstox_quotes(univ_type="FO"):
-    with _QUOTE_FETCH_LOCKS[str(univ_type).upper()]:
+    name=str(univ_type).upper()
+    with _QUOTE_FETCH_LOCKS[name if name in _INDEX_FILES else 'FO']:
         rows = _fetch_equity_quotes(univ_type)
     return _attach_quote_oi(rows)
 
@@ -1532,12 +1540,13 @@ def _fetch_equity_quotes(univ_type="FO", *, instruments=None):
         return chunk_results
 
     chunks = [target_universe[i:i + chunk_size] for i in range(0, len(target_universe), chunk_size)]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
-        futures = [executor.submit(fetch_chunk, c) for c in chunks]
-        for f in concurrent.futures.as_completed(futures):
-            res = f.result()
-            if isinstance(res, dict) and "error" in res: return res
-            if isinstance(res, list): results.extend(res)
+    futures = [_QUOTE_POOL.submit(fetch_chunk, c) for c in chunks]
+    for f in concurrent.futures.as_completed(futures):
+        res = f.result()
+        if isinstance(res, dict) and "error" in res:
+            for other in futures: other.cancel()
+            return res
+        if isinstance(res, list): results.extend(res)
 
     if results:
         results.sort(key=lambda x: x["momentumScore"], reverse=True)
@@ -2484,7 +2493,7 @@ def fetch_historical_candles(instrument_key, interval):
         if interval==api_interval: return raw
         derived=aggregate_candles(raw,interval)
         with CANDLE_CACHE_LOCK:
-            raw_entry=CANDLE_CACHE.get(raw_key,{})
+            raw_entry=CANDLE_CACHE.metadata(raw_key)
             CANDLE_CACHE.put(derived_key, {'candles':derived,'ts':raw_entry.get('ts',0),'retry_after':raw_entry.get('retry_after',0)})
         return derived
 
@@ -4180,7 +4189,7 @@ ZONE_JOB_TTL = 600
 # Prewarm is opt-in on local Windows, so it does not spawn per Gunicorn worker.
 PRECOMPUTE_UNIVERSES = tuple(x.strip().upper() for x in os.getenv('SFP_PRECOMPUTE_UNIVERSES', 'FO').split(',') if x.strip())
 PRECOMPUTE_TIMEFRAMES = ('15minute', '125minute', 'day', 'week', 'month', 'quarter', 'halfyear')
-PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '300'))
+PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '900'))
 PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
 
@@ -4345,16 +4354,17 @@ def _sfp_zone_history_verified(instrument,tf):
         unit=15 if tf=='15minute' else 5
         key=f'{instrument}:zone-intraday:{unit}'
         with CANDLE_CACHE_LOCK:
-            return bool(CANDLE_CACHE.get(key,{}).get('verified'))
+            return bool(CANDLE_CACHE.metadata(key).get('verified'))
     raw='month' if tf in ('quarter','halfyear','year') else tf
     with CANDLE_CACHE_LOCK:
-        entry=CANDLE_CACHE.get(f'{instrument}_{raw}_4y_v1',{})
+        key=f'{instrument}_{raw}_4y_v1'
+        entry=CANDLE_CACHE.get(key,{}) if raw=='day' else CANDLE_CACHE.metadata(key)
         return bool(entry.get('ts')) and (raw!='day' or _sfp_history_has_latest_daily(entry.get('candles',[])))
 
 
 # Shared across all timeframes and universes. Submit a small rolling window
 # per scan so a large universe cannot fill the queue ahead of a new scan.
-_ZONE_WORKERS = max(1, int(os.getenv('SFP_ZONE_WORKERS', '2')))
+_ZONE_WORKERS = max(1, int(os.getenv('SFP_ZONE_WORKERS', '1')))
 _ZONE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=_ZONE_WORKERS, thread_name_prefix='zone')
 
 def _zone_window(worker, items):
@@ -4642,6 +4652,13 @@ def zone_screener():
             refreshing = bool(job and not job.get('done'))
             completed = job['completed'] if refreshing else len(target_universe)
             error = job.get('error') if job and job.get('done') and stale else None
+            # A progress-only request must match the current scan. Always
+            # return full data on completion or if another scan took over.
+            if refreshing and request.args.get('progress_only')=='1' and request.args.get('scan')==str(job['started']):
+                return jsonify(status='success',data=[],append=True,scan=str(job['started']),
+                               done=False,completed=completed,total=len(target_universe),
+                               refreshing=True,stale=True,missing=missing,source='progress',
+                               updatedAt=datetime.fromtimestamp(time.time()-age,timezone.utc).isoformat() if age<1e9 else None)
             visible_rows=[dict(z,historyStale=True) for z in cached] if stale else cached
             if refreshing:
                 verified=job.get('verifiedSymbols',set())
@@ -5399,6 +5416,27 @@ def oi_status():
                              "futuresPricePct":v.get("futuresPricePct"), "buildup":v.get("buildup"),
                              "previousSessionDate":v.get("previousSessionDate")} for k,v in list(values.items())[:5]])
 
+# Compress only large market payloads, never session pages or errors.
+@app.after_request
+def sfp_market_transfer(response):
+    if request.path not in ('/api/screener','/api/zone-screener','/api/mover-mini-charts','/api/index-price','/api/index-oi'):
+        return response
+    if response.status_code!=200 or not response.is_json or response.is_streamed or response.direct_passthrough:
+        return response
+    response.headers['Cache-Control']='private, no-store'
+    response.vary.add('Accept-Encoding')
+    if 'Content-Encoding' not in response.headers and request.accept_encodings['gzip']>0:
+        raw=response.get_data()
+        if len(raw)>=8192:
+            body=gzip.compress(raw,compresslevel=1)
+            if len(body)<len(raw):
+                response.set_data(body)
+                response.headers['Content-Encoding']='gzip'
+    return response
+
+# Cache only the shared ALL view. Access checks still run on every request.
+_SCREENER_VIEWS={}
+_VIEW_LOCKS={name: threading.Lock() for name in ('FO', *_INDEX_FILES)}
 @app.route("/api/screener", methods=["GET"])
 def screener():
     filter_val, search_val, univ_type = request.args.get("filter", "ALL"), request.args.get("search", "").strip().lower(), request.args.get("universe", "FO").upper()
@@ -5408,8 +5446,30 @@ def screener():
         # Only already loaded lists may be used for a nonblocking preview.
         until,items,_ = _INDEX_STATE.get(univ_type,(0,[],None))
         return jsonify(symbols=[x['symbol'] for x in items] if until>time.time() else [])
+    if filter_val=='ALL' and not search_val and univ_type in _VIEW_LOCKS:
+        with _VIEW_LOCKS[univ_type]:
+            snapshot=QUOTE_CACHE.get(univ_type,{})
+            stamp=snapshot.get('last_updated',0)
+            view=_SCREENER_VIEWS.get(univ_type)
+            if (view and 0<=time.time()-stamp<5 and view[0]==stamp
+                    and view[1]==id(snapshot.get('data')) and view[2] is FUTURES_OI_CACHE['values']):
+                return jsonify(dict(view[3],age=max(0,time.time()-stamp)))
+            with _QUOTE_FETCH_LOCKS[univ_type]:
+                rows=_fetch_equity_quotes(univ_type)
+                snapshot=dict(QUOTE_CACHE.get(univ_type,{}))
+                stamp=snapshot.get('last_updated',0)
+                oi=FUTURES_OI_CACHE['values']
+                stocks=_attach_quote_oi(rows)
+            if isinstance(stocks,dict): return jsonify(status='error',message=stocks.get('error','Quotes unavailable'))
+            payload=_screener_payload(stocks,filter_val,search_val,univ_type,snapshot)
+            if stamp and snapshot.get('data') is rows and oi is FUTURES_OI_CACHE['values']:
+                _SCREENER_VIEWS[univ_type]=(stamp,id(rows),oi,payload)
+            return jsonify(payload)
     stocks = fetch_live_upstox_quotes(univ_type)
     if isinstance(stocks, dict) and "error" in stocks: return jsonify({"status": "error", "message": stocks["error"]})
+    return jsonify(_screener_payload(stocks,filter_val,search_val,univ_type,QUOTE_CACHE.get(univ_type,{})))
+
+def _screener_payload(stocks,filter_val,search_val,univ_type,snapshot):
     top_gainers = [s for s in sorted(stocks, key=lambda x: float(x.get("pricePct", 0)), reverse=True) if float(s.get("pricePct", 0)) > 0][:20]
     top_losers = [s for s in sorted(stocks, key=lambda x: float(x.get("pricePct", 0))) if float(s.get("pricePct", 0)) < 0][:20]
     filtered = list(stocks)
@@ -5418,9 +5478,8 @@ def screener():
         elif filter_val == "VOL_SHOCKER": filtered = [x for x in filtered if x.get("volMultiplier", 0) >= 1.5]
         else: filtered = [x for x in filtered if x.get("buildup", "").lower() == filter_val.lower()]
     if search_val: filtered = [x for x in filtered if search_val in x["symbol"].lower() or search_val in x["name"].lower()]
-    snapshot = QUOTE_CACHE.get(univ_type,{})
     stamp = snapshot.get('last_updated') or time.time()
-    return jsonify({"status": "success", "universe": univ_type, "expected":snapshot.get('expected',len(stocks)), "age":max(0,time.time()-stamp), "timestamp": datetime.fromtimestamp(stamp,pytz.timezone("Asia/Kolkata")).strftime("%H:%M:%S"), "count": len(filtered), "data": filtered, "topGainers": top_gainers, "topLosers": top_losers, "sectorSummary": _sector_summary(stocks, univ_type)})
+    return {"status": "success", "universe": univ_type, "expected":snapshot.get('expected',len(stocks)), "age":max(0,time.time()-stamp), "timestamp": datetime.fromtimestamp(stamp,pytz.timezone("Asia/Kolkata")).strftime("%H:%M:%S"), "count": len(filtered), "data": filtered, "topGainers": top_gainers, "topLosers": top_losers, "sectorSummary": _sector_summary(stocks, univ_type)}
 
 @app.route("/api/sectors", methods=["GET"])
 def get_sectors():
@@ -7506,6 +7565,7 @@ def sfp_zone_analytics_csv():
     return Response(generate(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=zone-performance-1year.csv','Cache-Control':'no-store'})
 
 
+app.logger.warning('StockFinderPro performance-v1 index-price=%s', '/api/index-price' in {r.rule for r in app.url_map.iter_rules()})
 if os.getenv('INDEX_OI_BACKGROUND','1')=='1':
     threading.Thread(target=index_oi_background,daemon=True,name='index-oi-recorder').start()
 

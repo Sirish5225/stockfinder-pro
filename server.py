@@ -777,6 +777,7 @@ FO_SYNC_RETRY = 0
 FO_SNAPSHOT = os.path.join(basedir, 'fo_universe_snapshot.json')
 
 
+_SZ_INDEX_NAMES = {}
 def load_all_upstox_instruments(force=False):
     """Load NSE cash symbols without assuming Upstox labels equities as EQ.
 
@@ -802,6 +803,8 @@ def load_all_upstox_instruments(force=False):
                     def field(name):
                         return str(row.get(fields[name]) or '').strip() if name in fields else ''
                     key = field('instrument_key')
+                    if key.startswith('NSE_INDEX|'):
+                        _SZ_INDEX_NAMES[' '.join(key.split('|',1)[1].casefold().replace('&',' and ').split())]=key
                     symbol = field('tradingsymbol').upper()
                     name = field('name') or symbol
                     kind = field('instrument_type').upper()
@@ -4371,7 +4374,7 @@ def _zone_window(worker, items):
 
 def _zone_scan_background(key, tf, target_universe, live_quotes):
     started = time.time()
-    app.logger.warning('Zone scan started %s: %s instruments', key, len(target_universe))
+    app.logger.warning('Zone scan started %s: %s instruments pid=%s instance=%s', key, len(target_universe),os.getpid(),os.getenv('RENDER_INSTANCE_ID','local'))
     results = []
     missing_history = 0
     failed_symbols = set()
@@ -4489,7 +4492,29 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
 
 
 # Sector context is cached independently of stock scans.
-SECTOR_ZONE_KEYS = {**{x: 'NSE_INDEX|'+x for x in ('Nifty Bank','Nifty IT','Nifty Auto','Nifty Pharma','Nifty Metal','Nifty Energy','Nifty FMCG')}, 'Fin Service':'NSE_INDEX|Nifty Financial Services'}
+SECTOR_ZONE_KEYS = {x:'NSE_INDEX|'+x for x in (
+    'Nifty Bank','Nifty IT','Nifty Auto','Nifty Pharma','Nifty Metal','Nifty Energy',
+    'Nifty FMCG','Nifty Chemicals','Nifty Realty','Nifty Healthcare Index','Nifty Consumer Durables')}
+SECTOR_ZONE_KEYS['Fin Service'] = 'NSE_INDEX|Nifty Fin Service'
+
+def _sector_label(value):
+    return ' '.join(str(value or '').casefold().replace('&',' and ').split())
+
+_SZ_ALIASES = {_sector_label(k):k for k in SECTOR_ZONE_KEYS}
+_SZ_ALIASES.update({
+    'automobile and auto components':'Nifty Auto','automobile':'Nifty Auto',
+    'financial services':'Fin Service','nifty financial services':'Fin Service',
+    'nifty fin service':'Fin Service','chemicals':'Nifty Chemicals',
+    'information technology':'Nifty IT','fast moving consumer goods':'Nifty FMCG',
+    'metals and mining':'Nifty Metal','realty':'Nifty Realty','banks':'Nifty Bank',
+    'healthcare':'Nifty Healthcare Index','consumer durables':'Nifty Consumer Durables'
+})
+
+# Prefer the exact spelling supplied by the existing instrument master when available.
+def _sector_instrument(sector):
+    key=SECTOR_ZONE_KEYS[sector]
+    return _SZ_INDEX_NAMES.get(_sector_label(key.split('|',1)[1]),key)
+
 SZ_TFS = ('15minute','125minute','day','week','month','quarter','halfyear')
 SZ_CACHE = {}
 SZ_LOCK = threading.Lock()
@@ -4508,7 +4533,7 @@ def zone_ema20(candles, tf):
     return {'state':state,'value':round(ema,2)}
 def _sector_zone_task(sector,tf):
     try:
-        rows=fetch_historical_candles(SECTOR_ZONE_KEYS[sector],tf)
+        rows=fetch_historical_candles(_sector_instrument(sector),tf)
         if not rows: raise ValueError('No history')
         price=float(max(rows,key=lambda c:str(c[0]))[4])
         zones=scan_four_institutional_zones(rows,price,sector,tf)
@@ -4517,21 +4542,32 @@ def _sector_zone_task(sector,tf):
             candidates=[z for z in zones if z['bias']==bias and int(z.get('testCount',0) or 0)<=1 and abs(price-float(z['proximal']))/price<=.02]
             if candidates: selected.append(dict(min(candidates,key=lambda z:abs(price-float(z['proximal']))),symbol=sector,timeframe=tf))
         result={'zones':selected,'ema':zone_ema20(rows,tf),'state':'ready'}
-    except Exception: result={'state':'unavailable','zones':[]}
+    except Exception as exc:
+        app.logger.warning('Sector history unavailable %s %s: %s', sector, tf, type(exc).__name__)
+        result={'state':'unavailable','zones':[]}
     with SZ_LOCK: SZ_CACHE[(sector,tf)]=(time.time(),result)
 @app.route('/api/sector-zone-context')
 def sector_zone_context():
-    sectors=[x for x in request.args.get('sectors','').split(',') if x in SECTOR_ZONE_KEYS]
-    out={}
+    requested=request.args.getlist('sector') or request.args.get('sectors','').split(',')
+    labels={x:_SZ_ALIASES.get(_sector_label(x)) for x in requested[:100] if x and len(x)<=100}
+    priority=request.args.get('tf')
+    order=sorted(SZ_TFS,key=lambda tf:tf!=priority)
+    states={sector:{} for sector in labels.values() if sector}
     with SZ_LOCK:
-        for sector in set(sectors):
-            out[sector]={}
-            for tf in SZ_TFS:
-                key=(sector,tf); old=SZ_CACHE.get(key)
-                if not old or (old[1]['state']!='loading' and time.time()-old[0]>600):
-                    old=(time.time(),{'state':'loading','zones':[]}); SZ_CACHE[key]=old; SZ_POOL.submit(_sector_zone_task,sector,tf)
-                out[sector][tf]=old[1]
-    return jsonify(out)
+        for tf in order:
+            for sector in states:
+                key=(sector,tf)
+                old=SZ_CACHE.get(key)
+                ttl=60 if old and old[1]['state']=='unavailable' else 600
+                if not old or (old[1]['state']!='loading' and time.time()-old[0]>ttl):
+                    old=(time.time(),{'state':'loading','zones':[]})
+                    SZ_CACHE[key]=old
+                    SZ_POOL.submit(_sector_zone_task,sector,tf)
+                value=old[1]
+                if value.get('ema',{}).get('state')=='Unavailable':
+                    value=dict(value,reason='Insufficient completed candles')
+                states[sector][tf]=dict(value,benchmark=sector)
+    return jsonify({label:states.get(sector,{}) for label,sector in labels.items()})
 
 def _zone_response_rows(rows, univ_key):
     quotes = QUOTE_CACHE.get(univ_key, {})
@@ -5985,7 +6021,30 @@ MINI_HISTORY_BUSY = set()
 MINI_HISTORY_RETRY = {}
 MINI_HISTORY_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 MINI_LOCK = threading.Lock()
-MINI_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+MINI_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='mini-feed')
+_MINI_RATE_LOCK = threading.Lock()
+_MINI_NEXT = 0.0
+_MINI_HTTP = requests.Session()
+_MINI_HTTP.mount('https://',_EgressHTTPAdapter(pool_maxsize=2,max_retries=0))
+
+def _mini_fetch(key, start=None, end=None):
+    global _MINI_NEXT
+    if not UPSTOX_ACCESS_TOKEN: raise RuntimeError('Market token missing')
+    instrument=urllib.parse.quote(key,safe='')
+    base='https://api.upstox.com/v3/historical-candle/'
+    url=(base+'intraday/'+instrument+'/minutes/1' if start is None else
+         base+instrument+'/minutes/1/'+str(end)+'/'+str(start))
+    with _MINI_RATE_LOCK:
+        delay=_MINI_NEXT-time.monotonic()
+        if delay>0: time.sleep(delay)
+        _MINI_NEXT=time.monotonic()+0.30
+    response=_MINI_HTTP.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(3,7))
+    if response.status_code!=200:
+        if response.status_code==429:
+            with _MINI_RATE_LOCK: _MINI_NEXT=max(_MINI_NEXT,time.monotonic()+3)
+        raise RuntimeError('Feed HTTP '+str(response.status_code))
+    return (response.json().get('data') or {}).get('candles') or []
+
 
 # Optional official Upstox SDK stream, shared by all chart viewers in this process.
 MINI_STREAM = None
@@ -6094,36 +6153,26 @@ def _mini_load(key, unit):
     error = ''
     try:
         before_open = now.weekday()>=5 or (now.hour,now.minute)<(9,15)
-        live = []
-        if not before_open:
-            try:
-                live = _pb_candles(key,1,diagnostic=True)
-            except Exception as exc:
-                app.logger.warning('Mini intraday %s: %s',key,type(exc).__name__)
-        rows = _mini_latest(old + (history if hist_day==today else []) + live,today)
-        # Recheck history across midnight, weekends and holidays. Avoid
-        # downloading a full month for every card on the initial grid.
-        if not rows or (str(rows[-1][0])[:10]<str(today) and hist_day!=today
-                and not any(str(r[0])[:10]==str(today) for r in live)):
+        live=[] if before_open else _mini_fetch(key)
+        rows=_mini_latest(old+(history if hist_day==today else [])+live,today)
+        if not live and not before_open:
+            # Some sessions become available in dated history before intraday.
+            live=_mini_fetch(key,today,today)
+            rows=_mini_latest(rows+live,today)
+        if not rows or (str(rows[-1][0])[:10]<str(today) and hist_day!=today and not before_open):
             end=today-timedelta(days=1) if before_open else today
-            url=('https://api.upstox.com/v3/historical-candle/'+urllib.parse.quote(key,safe='')
-                 +'/minutes/1/'+str(end)+'/'+str(today-timedelta(days=10)))
-            if not UPSTOX_ACCESS_TOKEN: raise RuntimeError('No market token')
-            with HISTORY_API_SLOTS:
-                res=HTTP_SESSION.get(url,headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(5,15))
-            if res.status_code!=200: raise RuntimeError('Historical HTTP '+str(res.status_code))
-            recent=res.json().get('data',{}).get('candles',[]) or []
-            rows=_mini_latest(rows+recent,today)
-            if not recent: error='No candles available · retrying'
-        elif not live and not before_open:
-            error='Intraday unavailable · retrying'
-        if not rows: error='No candles available · retrying'
+            rows=_mini_latest(rows+_mini_fetch(key,today-timedelta(days=10),end),today)
+        if not rows:error='No candles returned'
+        elif not live and not before_open:error='Intraday unavailable'
     except Exception as exc:
-        error='Feed unavailable · retrying'
-        app.logger.warning('Mini chart %s: %s',key,type(exc).__name__)
+        error=str(exc) if isinstance(exc,RuntimeError) and str(exc).startswith(('Feed HTTP ','Market token missing')) else 'Candle request failed'
+        app.logger.warning('Mini chart %s: %s (%s)',key,error,type(exc).__name__)
     finally:
         with MINI_LOCK:
             MINI_CACHE[(key,unit)] = (time.time(),rows,False,error)
+            if len(MINI_CACHE)>100:
+                idle=sorted((v[0],k) for k,v in MINI_CACHE.items() if not v[2])
+                for _,k in idle[:len(MINI_CACHE)-100]: MINI_CACHE.pop(k,None)
 
 def _mini_history_load(key, today):
     try:
@@ -6133,7 +6182,10 @@ def _mini_history_load(key, today):
         if response.status_code != 200: raise RuntimeError('Historical HTTP '+str(response.status_code))
         rows = [r[:6] for r in response.json().get('data',{}).get('candles',[]) if len(r)>=6 and str(r[0])[:10]<str(today)]
         days = sorted({str(r[0])[:10] for r in rows})[-10:]
-        with MINI_LOCK: MINI_HISTORY[key]=(today,[r for r in rows if str(r[0])[:10] in days])
+        with MINI_LOCK:
+            MINI_HISTORY.pop(key,None)
+            MINI_HISTORY[key]=(today,[r for r in rows if str(r[0])[:10] in days])
+            if len(MINI_HISTORY)>6: MINI_HISTORY.pop(next(iter(MINI_HISTORY)))
     except Exception as exc:
         app.logger.warning('Mini history %s: %s',key,str(exc)[:200])
     finally:
@@ -6149,7 +6201,7 @@ def zone_chart():
     symbol = request.args.get('symbol','').strip().upper()
     _, universe = get_active_universe_list(request.args.get('universe','FO'))
     key = next((x['isin'] for x in list(universe)+MARKET_INDICES if x['symbol'].upper()==symbol), None)
-    key = key or next((v for k,v in SECTOR_ZONE_KEYS.items() if k.upper()==symbol),None)
+    key = key or next((_sector_instrument(k) for k in SECTOR_ZONE_KEYS if k.upper()==symbol),None)
     if not key: return jsonify(error='Instrument mapping unavailable'), 404
     rows = {}
     for c in fetch_historical_candles(key, tf) or []:
@@ -6189,7 +6241,7 @@ def mover_mini_charts():
             ttl = 60 if error or not rows else (1800 if outside else 30)
             if not busy and (now-stamp >= ttl or datetime.fromtimestamp(stamp,PULLBACK_IST).date()!=today):
                 busy = True
-                MINI_CACHE[ck] = (stamp,rows,True,error)
+                MINI_CACHE[ck] = (now,rows,True,error)
                 MINI_POOL.submit(_mini_load,key,1)
         history_ready = False
         if expanded:
@@ -6430,16 +6482,55 @@ def support_chat():
 INDEX_OI_KEYS={'NIFTY':'NSE_INDEX|Nifty 50','BANKNIFTY':'NSE_INDEX|Nifty Bank','SENSEX':'BSE_INDEX|SENSEX'}
 INDEX_OI_LOCK={k:threading.Lock() for k in INDEX_OI_KEYS}
 INDEX_OI_CACHE={}
+_OI_RECENT = {}
+_OI_RECENT_LOCK = threading.Lock()
+
+def _oi_saved(name,expiry=''):
+    # Snapshots are immutable, shared market data. Never return a different expiry.
+    with _OI_RECENT_LOCK:
+        saved = _OI_RECENT.get((name,expiry))
+    if not saved or not 0 <= time.time()-saved['updated'] <= 900:
+        return None
+    if saved['expiry'] < datetime.now(pytz.timezone('Asia/Kolkata')).date().isoformat():
+        return None
+    return dict(saved,saved=True)
+
+_OI_FEED_LOCK = {name:threading.Lock() for name in INDEX_OI_KEYS}
+_OI_HTTP = requests.Session()
+_OI_HTTP.mount('https://', _EgressHTTPAdapter(pool_maxsize=6,max_retries=0))
 def index_oi_get(path,params=None):
-    r=HTTP_SESSION.get('https://api.upstox.com/v2/'+path,params=params,headers={'Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN,'Accept':'application/json'},timeout=(5,12))
+    r=_OI_HTTP.get('https://api.upstox.com/v2/'+path,params=params,headers={'Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN,'Accept':'application/json'},timeout=(3,6))
     r.raise_for_status()
     return r.json()['data']
+
+
+@app.route('/options')
+def sfp_options_view():
+    user=current_user()
+    if not user: return redirect(url_for('login_page'))
+    if not active_subscription(user): return redirect(url_for('subscription_details'))
+    seed=json.dumps(_oi_saved('NIFTY'),separators=(',',':')).replace('<','\\u003c')
+    body=Path(basedir,'options.html').read_text(encoding='utf-8').replace('__OI_DATA__',seed,1)
+    return app.response_class(body,mimetype='text/html',headers={'Cache-Control':'private, no-store'})
 
 @app.route('/api/index-oi')
 def index_oi_api():
     u=current_user()
     if not u or not active_subscription(u): return jsonify(message='Access required'),403
-    return index_oi_collect(request.args.get('index','NIFTY'),request.args.get('expiry',''),request.args.get('tf','5'))
+    name=request.args.get('index','NIFTY')
+    expiry=request.args.get('expiry','')
+    tf=request.args.get('tf','5')
+    summary=request.args.get('summary')=='1'
+    if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'):
+        return jsonify(message='Invalid selection'),400
+    # Authentication is complete. Release the DB connection before broker IO.
+    db.session.remove()
+    if summary:
+        saved=_oi_saved(name,expiry)
+        if saved:
+            saved['price_tf']=int(tf)
+            return jsonify(saved)
+    return index_oi_collect(name,expiry,tf,summary=summary)
 
 def index_oi_top_rows(rows,spot):
     top=sorted(rows,key=lambda x:x['ce']+x['pe'],reverse=True)[:5]
@@ -6596,11 +6687,11 @@ def _oi_chart_for_response(name, tf):
     with _OI_CHART_GUARD:
         return _OI_CHART_LAST.get(key,[]), True
 
-def index_oi_collect(name,expiry='',tf='5',record_only=False):
+def index_oi_collect(name,expiry='',tf='5',record_only=False,summary=False):
     if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'): return jsonify(message='Invalid selection'),400
     key=INDEX_OI_KEYS[name]; now=datetime.now(pytz.timezone('Asia/Kolkata')); day=now.date().isoformat()
     try:
-        with INDEX_OI_LOCK[name]:
+        with _OI_FEED_LOCK[name]:
             ck=('contracts',name); cached=INDEX_OI_CACHE.get(ck)
             if not cached or time.time()-cached[0]>300:
                 # Only expiry dates are used by this endpoint.
@@ -6626,6 +6717,21 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False):
                     if old[:2]==('chain',name) and old!=ck and time.time()-INDEX_OI_CACHE[old][0]>=15:
                         INDEX_OI_CACHE.pop(old,None)
             stamp,rows=cached; ce=sum(x['ce'] for x in rows); pe=sum(x['pe'] for x in rows)
+        spot=next((float(x['spot']) for x in rows if isinstance(x.get('spot'),(int,float)) and math.isfinite(x['spot']) and x['spot']>0),None)
+        quick=dict(spot=spot,expiry=expiry,expiries=expiries,updated=stamp,
+            ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),
+            rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines={},replay=[],
+            price=[],price_stale=True,price_tf=int(tf),charts=[[],[]],source='Market snapshot',
+            market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
+        with _OI_RECENT_LOCK:
+            for selected in ([expiry,''] if expiry==expiries[0] else [expiry]):
+                if _OI_RECENT.get((name,selected),{}).get('updated',0)<=stamp:
+                    _OI_RECENT[name,selected]=quick
+            while len(_OI_RECENT)>24:
+                del _OI_RECENT[min(_OI_RECENT,key=lambda k:_OI_RECENT[k]['updated'])]
+        if summary:
+            return jsonify(quick)
+        with INDEX_OI_LOCK[name]:
             storekey='indexoi:'+name+':'+expiry+':'+day
             samples=_market_cache_read('oi',storekey)[0] or []
             observed=datetime.fromtimestamp(stamp,pytz.timezone('Asia/Kolkata'))

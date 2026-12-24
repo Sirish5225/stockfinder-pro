@@ -633,7 +633,7 @@ MARKET_INDICES = [
     {"symbol": "NIFTY 50", "isin": "NSE_INDEX|Nifty 50"},
     {"symbol": "NIFTY BANK", "isin": "NSE_INDEX|Nifty Bank"},
     {"symbol": "SENSEX", "isin": "BSE_INDEX|SENSEX"},
-    {"symbol": "NIFTY FIN SERVICE", "isin": "NSE_INDEX|Nifty Financial Services"},
+    {"symbol": "NIFTY FIN SERVICE", "isin": "NSE_INDEX|Nifty Fin Service"},
     {"symbol": "NIFTY IT", "isin": "NSE_INDEX|Nifty IT"}
 ]
 
@@ -1009,6 +1009,20 @@ def _index_members(name):
                         break
                     except Exception as exc:
                         app.logger.warning('Index download %s: %s',name,type(exc).__name__)
+            if not members:
+                # NSE download failed (common from cloud servers): use the CSV shipped in the repo.
+                try:
+                    with open(os.path.join(basedir,'index_lists',filename),encoding='utf-8-sig') as f:
+                        for row in csv.DictReader(f):
+                            row = {k.strip():(v or '').strip() for k,v in row.items() if k}
+                            sym = row.get('Symbol','').upper(); isin = row.get('ISIN Code','').upper()
+                            if not sym or not re.fullmatch(r'IN[A-Z0-9]{10}',isin): continue
+                            members.append(dict(symbol=sym, name=row.get('Company Name') or sym,
+                                                sector=row.get('Industry') or name, isin='NSE_EQ|'+isin))
+                    until = now+3600
+                    app.logger.warning('Index %s: using bundled CSV (%s stocks)',name,len(members))
+                except (OSError, ValueError) as exc:
+                    app.logger.warning('Index %s: bundled CSV unavailable: %s',name,type(exc).__name__)
             new_digest = hashlib.sha256(','.join(sorted(x['symbol']+x['isin'] for x in members)).encode()).hexdigest()[:16]
             if digest != new_digest:
                 with ZONE_CACHE_LOCK:
@@ -5582,7 +5596,7 @@ def tg_api(method, payload):
         r=requests.post('https://api.telegram.org/bot'+token+'/'+method,json=payload,timeout=15)
         j=r.json()
         if r.ok and j.get('ok'): return j.get('result')
-        app.logger.warning('Telegram %s failed: HTTP %s, API code %s', method, r.status_code, j.get('error_code'))
+        app.logger.warning('Telegram %s failed: HTTP %s, API code %s: %s', method, r.status_code, j.get('error_code'), str(j.get('description',''))[:200])
         if method=='getUpdates' and r.status_code==409:
             app.logger.warning('Telegram polling conflict: check webhook or another instance using the same bot token')
         return None
@@ -6599,8 +6613,9 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False,progress=None):
             app.logger.warning('Index price candles unavailable: %s',type(exc).__name__)
         return jsonify(dict(snapshot,price=price,price_stale=price_stale))
     except Exception as e:
-        db.session.rollback(); app.logger.warning('Index OI unavailable: %s',type(e).__name__)
+        db.session.rollback()
         code=getattr(getattr(e,'response',None),'status_code',None)
+        app.logger.warning('Index OI unavailable: %s HTTP=%s %s',type(e).__name__,code,str(e)[:200])
         msg={401:'Broker session expired. Reconnect the market data feed.',403:'Broker denied options access.',429:'Broker request limit reached.'}.get(code)
         if isinstance(e,requests.Timeout): msg='Broker request timed out.'
         if str(e) in ('No available expiries','Incomplete chain','Invalid OI'): msg=str(e)

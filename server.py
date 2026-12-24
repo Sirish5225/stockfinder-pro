@@ -6429,52 +6429,6 @@ def support_chat():
 # Index options: observed aggregate OI snapshots, never synthetic history.
 INDEX_OI_KEYS={'NIFTY':'NSE_INDEX|Nifty 50','BANKNIFTY':'NSE_INDEX|Nifty Bank','SENSEX':'BSE_INDEX|SENSEX'}
 INDEX_OI_LOCK={k:threading.Lock() for k in INDEX_OI_KEYS}
-_OI_PENDING={}
-_OI_PENDING_LOCK=threading.Lock()
-_OI_POOL=concurrent.futures.ThreadPoolExecutor(max_workers=2)
-
-def _oi_run(selection,job):
-    with app.app_context():
-        try:
-            response=app.make_response(index_oi_collect(*selection,progress=job))
-            # Keep one compressed JSON response instead of expanding replay into a
-            # second graph of Python objects. Flask still applies response filters.
-            result=(zlib.compress(response.get_data(),1),response.status_code)
-        except Exception:
-            app.logger.exception('Options snapshot failed')
-            result=(zlib.compress(b'{"message":"Options snapshot unavailable"}'),503)
-        with _OI_PENDING_LOCK:
-            job.pop('snapshot',None)
-            job.update(result=result,finished=time.time())
-
-def _oi_poll(name,expiry,tf,seen=None):
-    if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'):
-        return jsonify(message='Invalid index or interval'),400
-    if expiry:
-        try: expiry=date.fromisoformat(expiry).isoformat()
-        except ValueError: return jsonify(message='Invalid expiry'),400
-    selection=(name,expiry,tf)
-    with _OI_PENDING_LOCK:
-        now=time.time()
-        for k,v in list(_OI_PENDING.items()):
-            if 'finished' in v and now-v['finished']>=12: del _OI_PENDING[k]
-        job=_OI_PENDING.get(selection)
-        if not job:
-            if len(_OI_PENDING)>=36: return jsonify(message='Options queue busy'),503
-            job={'started':now,'stage':'Queued for options data'}
-            _OI_PENDING[selection]=job
-            _OI_POOL.submit(_oi_run,selection,job)
-        result=job.get('result')
-        snapshot=job.get('snapshot')
-        stage=job['stage']
-        elapsed=int(now-job['started'])
-    # Large replay responses must never serialize under the shared job lock.
-    if result is not None:
-        packed,status=result
-        return app.response_class(zlib.decompress(packed),status=status,mimetype='application/json')
-    if snapshot and str(snapshot['updated'])==seen: snapshot=None
-    return jsonify(pending=True,stage=stage,elapsed=elapsed,snapshot=snapshot),202
-
 INDEX_OI_CACHE={}
 def index_oi_get(path,params=None):
     r=HTTP_SESSION.get('https://api.upstox.com/v2/'+path,params=params,headers={'Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN,'Accept':'application/json'},timeout=(5,12))
@@ -6485,9 +6439,7 @@ def index_oi_get(path,params=None):
 def index_oi_api():
     u=current_user()
     if not u or not active_subscription(u): return jsonify(message='Access required'),403
-    args=(request.args.get('index','NIFTY'),request.args.get('expiry',''),request.args.get('tf','5'))
-    if request.args.get('progress')=='1': return _oi_poll(*args,seen=request.args.get('seen'))
-    return index_oi_collect(*args)
+    return index_oi_collect(request.args.get('index','NIFTY'),request.args.get('expiry',''),request.args.get('tf','5'))
 
 def index_oi_top_rows(rows,spot):
     top=sorted(rows,key=lambda x:x['ce']+x['pe'],reverse=True)[:5]
@@ -6612,12 +6564,43 @@ def _oi_index_price(name,tf):
             cache['retry']=min(cache['retry'],time.time()+60)
         return bars,stale
 
-def index_oi_collect(name,expiry='',tf='5',record_only=False,progress=None):
+# Chart history is optional. Never queue the option chain behind the D&S scan.
+_OI_CHART_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='oi-chart')
+_OI_CHART_GUARD = threading.Lock()
+_OI_CHART_TASKS = {}
+_OI_CHART_LAST = {}
+_OI_CHART_WAIT = 2.0
+
+def _oi_chart_refresh(name, tf):
+    with app.app_context():
+        result = _oi_index_price(name, tf)
+    with _OI_CHART_GUARD:
+        if result[0]:
+            _OI_CHART_LAST[name,tf] = result[0]
+    return result
+
+def _oi_chart_for_response(name, tf):
+    # At most one future per validated index/timeframe. No option rows in futures.
+    key = (name,tf)
+    with _OI_CHART_GUARD:
+        task = _OI_CHART_TASKS.get(key)
+        if task is None or task.done():
+            task = _OI_CHART_POOL.submit(_oi_chart_refresh,name,tf)
+            _OI_CHART_TASKS[key] = task
+    try:
+        return task.result(timeout=_OI_CHART_WAIT)
+    except concurrent.futures.TimeoutError:
+        app.logger.info('OI chart still loading: %s %s', name, tf)
+    except Exception as exc:
+        app.logger.warning('OI chart unavailable: %s',type(exc).__name__)
+    with _OI_CHART_GUARD:
+        return _OI_CHART_LAST.get(key,[]), True
+
+def index_oi_collect(name,expiry='',tf='5',record_only=False):
     if name not in INDEX_OI_KEYS or tf not in ('1','5','15','30'): return jsonify(message='Invalid selection'),400
     key=INDEX_OI_KEYS[name]; now=datetime.now(pytz.timezone('Asia/Kolkata')); day=now.date().isoformat()
     try:
         with INDEX_OI_LOCK[name]:
-            if progress is not None: progress['stage']='Checking available expiries'
             ck=('contracts',name); cached=INDEX_OI_CACHE.get(ck)
             if not cached or time.time()-cached[0]>300:
                 # Only expiry dates are used by this endpoint.
@@ -6627,7 +6610,6 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False,progress=None):
             if not expiries: raise ValueError('No available expiries')
             expiry=expiry or expiries[0]
             if expiry not in expiries: return jsonify(message='Expiry unavailable'),400
-            if progress is not None: progress['stage']='Loading option chain · '+expiry
             ck=('chain',name,expiry); cached=INDEX_OI_CACHE.get(ck)
             if not cached or time.time()-cached[0]>=15:
                 chain=index_oi_get('option/chain',{'instrument_key':key,'expiry_date':expiry})
@@ -6674,19 +6656,16 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False,progress=None):
                         b=chart[bucket]; b['high']=max(b['high'],v); b['low']=min(b['low'],v); b['close']=v
         spot=next((float(x['spot']) for x in rows if isinstance(x.get('spot'),(int,float)) and math.isfinite(x['spot']) and x['spot']>0),None)
         snapshot=dict(spot=spot,expiries=expiries,expiry=expiry,ce=ce,pe=pe,dc=sum(x['dc'] for x in rows),dp=sum(x['dp'] for x in rows),rows=index_oi_top_rows(rows,spot),strike_rows=rows,baselines=baselines,replay=snapshots,charts=[list(x.values()) for x in charts],price=[],price_stale=True,price_tf=int(tf),updated=stamp,source='Market snapshot',market_hours=now.weekday()<5 and (9,15)<=(now.hour,now.minute)<(15,30))
-        if progress is not None:
-            with _OI_PENDING_LOCK:
-                progress.update(snapshot=snapshot,stage='Options ready · loading index candles')
         price=[]; price_stale=True
         try:
-            price,price_stale=_oi_index_price(name,tf)
+            price,price_stale=_oi_chart_for_response(name,tf)
         except Exception as exc:
             app.logger.warning('Index price candles unavailable: %s',type(exc).__name__)
         return jsonify(dict(snapshot,price=price,price_stale=price_stale))
     except Exception as e:
         db.session.rollback()
         code=getattr(getattr(e,'response',None),'status_code',None)
-        app.logger.warning('Index OI unavailable: %s HTTP=%s %s',type(e).__name__,code,str(e)[:200])
+        app.logger.warning('Index OI unavailable: %s index=%s HTTP=%s',type(e).__name__,name,code)
         msg={401:'Broker session expired. Reconnect the market data feed.',403:'Broker denied options access.',429:'Broker request limit reached.'}.get(code)
         if isinstance(e,requests.Timeout): msg='Broker request timed out.'
         if str(e) in ('No available expiries','Incomplete chain','Invalid OI'): msg=str(e)

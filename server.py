@@ -620,7 +620,46 @@ ZONE_CACHE = {
     "SMALLCAP": {"last_updated": {}},
     "TOTALMARKET": {"last_updated": {}}
 }
-CANDLE_CACHE = {}
+from collections import OrderedDict
+import zlib
+
+class _CandleStore:
+    """Access under CANDLE_CACHE_LOCK. Only packed history stays resident."""
+    def __init__(self, limit):
+        self.limit = limit
+        self.entries = OrderedDict()
+        self.used = 0
+
+    def __iter__(self):
+        return iter(self.entries)
+
+    def pop(self, key, default=None):
+        entry = self.entries.pop(key, None)
+        if entry is None:
+            return default
+        self.used -= entry[2]
+        return entry[0]
+
+    def put(self, key, value):
+        meta = dict(value)
+        packed = zlib.compress(json.dumps(meta.pop('candles'), separators=(',', ':')).encode(), 1)
+        size = len(packed) + len(key.encode()) + 640
+        with CANDLE_CACHE_LOCK:
+            self.pop(key)
+            while self.entries and (self.used + size > self.limit or len(self.entries) >= 4096):
+                self.pop(next(iter(self.entries)))
+            if size <= self.limit:
+                self.entries[key] = (meta, packed, size)
+                self.used += size
+
+    def get(self, key, default=None):
+        entry = self.entries.get(key)
+        if entry is None:
+            return default
+        self.entries.move_to_end(key)
+        return dict(entry[0], candles=json.loads(zlib.decompress(entry[1])))
+
+CANDLE_CACHE = _CandleStore(max(1, int(os.getenv('SFP_CANDLE_CACHE_MB','24'))) * 1024**2)
 CANDLE_CACHE_LOCK = threading.RLock()
 ZONE_CACHE_LOCK = threading.RLock()
 
@@ -2237,7 +2276,7 @@ def _save_stored_candles(key, candles, updated_at=None):
         app.logger.warning('Durable history write: %s',type(exc).__name__)
     return local_ok
 
-HISTORY_API_SLOTS = threading.BoundedSemaphore(int(os.getenv('SFP_HISTORY_API_CONCURRENCY', '6')))
+HISTORY_API_SLOTS = threading.BoundedSemaphore(int(os.getenv('SFP_HISTORY_API_CONCURRENCY', '2')))
 
 def completed_zone_intraday(candles, minutes):
     now = datetime.now(pytz.timezone('Asia/Kolkata'))
@@ -2292,7 +2331,7 @@ def fetch_zone_intraday(instrument_key, interval):
                         for old_key in list(CANDLE_CACHE):
                             if old_key.startswith(key+':closed:') and old_key!=history_key:
                                 CANDLE_CACHE.pop(old_key,None)
-                        CANDLE_CACHE[history_key]={'candles':history,'ts':time.time()}
+                        CANDLE_CACHE.put(history_key, {'candles':history,'ts':time.time()})
             live = get_rows(f'{base}intraday/{instrument}/minutes/{unit}')
             if not live:
                 # Same-session historical fallback, as before; never re-download 28 days just for today.
@@ -2322,7 +2361,7 @@ def fetch_zone_intraday(instrument_key, interval):
                         except Exception: return False
                     if not any(at_expected(c) for c in raw): ttl=30
             with CANDLE_CACHE_LOCK:
-                CANDLE_CACHE[key] = {'candles':raw,'ts':time.time(),'ttl':ttl,'verified':ttl==300}
+                CANDLE_CACHE.put(key, {'candles':raw,'ts':time.time(),'ttl':ttl,'verified':ttl==300})
     if unit == 15: return sorted(raw,key=lambda c:str(c[0]))
     buckets = {}
     for c in raw:
@@ -2435,14 +2474,15 @@ def fetch_historical_candles(instrument_key, interval):
                     refresh_failed = True
                     raw=stored if stored is not None else []
                     print(f'Historical refresh incomplete {instrument_key}/{api_interval}: {errors}/{len(windows)} windows failed')
-            with CANDLE_CACHE_LOCK:
-                CANDLE_CACHE[raw_key]={'candles':raw,'ts':_zone_epoch(updated_at) if fresh else history_started, 'retry_after':time.time()+60 if refresh_failed or not raw else 0}
-                if refresh_failed or not raw: CANDLE_CACHE[raw_key]['ts']=0
+            valid = bool(raw) and not refresh_failed
+            CANDLE_CACHE.put(raw_key, {'candles':raw,
+                'ts':(_zone_epoch(updated_at) if fresh else history_started) if valid else 0,
+                'retry_after':0 if valid else time.time()+60})
         if interval==api_interval: return raw
         derived=aggregate_candles(raw,interval)
         with CANDLE_CACHE_LOCK:
             raw_entry=CANDLE_CACHE.get(raw_key,{})
-            CANDLE_CACHE[derived_key]={'candles':derived,'ts':raw_entry.get('ts',time.time()),'retry_after':raw_entry.get('retry_after',0)}
+            CANDLE_CACHE.put(derived_key, {'candles':derived,'ts':raw_entry.get('ts',0),'retry_after':raw_entry.get('retry_after',0)})
         return derived
 
 # ================= DOMAIN-FREE GMAIL SMTP OTP DELIVERY =================
@@ -4309,6 +4349,26 @@ def _sfp_zone_history_verified(instrument,tf):
         return bool(entry.get('ts')) and (raw!='day' or _sfp_history_has_latest_daily(entry.get('candles',[])))
 
 
+# Shared across all timeframes and universes. Submit a small rolling window
+# per scan so a large universe cannot fill the queue ahead of a new scan.
+_ZONE_WORKERS = max(1, int(os.getenv('SFP_ZONE_WORKERS', '2')))
+_ZONE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=_ZONE_WORKERS, thread_name_prefix='zone')
+
+def _zone_window(worker, items):
+    items = iter(items)
+    pending = {}
+    while True:
+        while len(pending) < _ZONE_WORKERS * 2:
+            item = next(items, None)
+            if item is None:
+                break
+            pending[_ZONE_POOL.submit(worker, item)] = item
+        if not pending:
+            break
+        done, _ = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+        for future in done:
+            yield future, pending.pop(future)
+
 def _zone_scan_background(key, tf, target_universe, live_quotes):
     started = time.time()
     app.logger.warning('Zone scan started %s: %s instruments', key, len(target_universe))
@@ -4352,33 +4412,31 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
 
     try:
         # Controlled concurrency to reduce Upstox throttling. Publish partial results.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.getenv("SFP_ZONE_WORKERS", "6"))) as executor:
-            futures = {executor.submit(worker, item): item for item in target_universe}
-            for future in concurrent.futures.as_completed(futures):
-                found = []
-                try:
-                    found,verified = future.result()
-                    if not verified:
-                        missing_history += 1
-                        failed_symbols.add(futures[future]['symbol'])
-                        if found: stale_symbols_with_rows.add(futures[future]['symbol'])
-                    if found: results.extend(found)
-                except Exception as exc:
-                    missing_history+=1
-                    failed_symbols.add(futures[future]['symbol'])
-                    print('Zone worker error:', str(exc)[:180])
-                with ZONE_JOBS_LOCK:
-                    job = ZONE_JOBS.get(key)
-                    if job:
-                        job['completed'] += 1
-                        job['missing'] = missing_history
-                        job['missingSymbols'] = sorted(failed_symbols)
-                        if job['completed'] == 1 or job['completed'] % 25 == 0:
-                            app.logger.warning('Zone scan %s: %s/%s completed; missing=%s; elapsed=%.1fs', key, job['completed'], job['total'], missing_history, time.time()-started)
-                        if futures[future]['symbol'] not in failed_symbols or found:
-                            job.setdefault('verifiedSymbols',set()).add(futures[future]['symbol'])
-                        if found:
-                            job['data'].extend(found)
+        for future, item in _zone_window(worker, target_universe):
+            found = []
+            try:
+                found,verified = future.result()
+                if not verified:
+                    missing_history += 1
+                    failed_symbols.add(item['symbol'])
+                    if found: stale_symbols_with_rows.add(item['symbol'])
+                if found: results.extend(found)
+            except Exception as exc:
+                missing_history+=1
+                failed_symbols.add(item['symbol'])
+                print('Zone worker error:', str(exc)[:180])
+            with ZONE_JOBS_LOCK:
+                job = ZONE_JOBS.get(key)
+                if job:
+                    job['completed'] += 1
+                    job['missing'] = missing_history
+                    job['missingSymbols'] = sorted(failed_symbols)
+                    if job['completed'] == 1 or job['completed'] % 25 == 0:
+                        app.logger.warning('Zone scan %s: %s/%s completed; missing=%s; elapsed=%.1fs', key, job['completed'], job['total'], missing_history, time.time()-started)
+                    if item['symbol'] not in failed_symbols or found:
+                        job.setdefault('verifiedSymbols',set()).add(item['symbol'])
+                    if found:
+                        job['data'].extend(found)
         # Keep newly verified stocks even if other instruments fail. Only retain old
         # rows for failed instruments, explicitly marked stale; successful zero-zone
         # stocks replace their old rows too.
@@ -6373,17 +6431,20 @@ INDEX_OI_KEYS={'NIFTY':'NSE_INDEX|Nifty 50','BANKNIFTY':'NSE_INDEX|Nifty Bank','
 INDEX_OI_LOCK={k:threading.Lock() for k in INDEX_OI_KEYS}
 _OI_PENDING={}
 _OI_PENDING_LOCK=threading.Lock()
-_OI_POOL=concurrent.futures.ThreadPoolExecutor(max_workers=3)
+_OI_POOL=concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
 def _oi_run(selection,job):
     with app.app_context():
         try:
             response=app.make_response(index_oi_collect(*selection,progress=job))
-            result=(response.get_json(),response.status_code)
+            # Keep one compressed JSON response instead of expanding replay into a
+            # second graph of Python objects. Flask still applies response filters.
+            result=(zlib.compress(response.get_data(),1),response.status_code)
         except Exception:
             app.logger.exception('Options snapshot failed')
-            result=({'message':'Options snapshot unavailable'},503)
+            result=(zlib.compress(b'{"message":"Options snapshot unavailable"}'),503)
         with _OI_PENDING_LOCK:
+            job.pop('snapshot',None)
             job.update(result=result,finished=time.time())
 
 def _oi_poll(name,expiry,tf,seen=None):
@@ -6403,12 +6464,16 @@ def _oi_poll(name,expiry,tf,seen=None):
             job={'started':now,'stage':'Queued for options data'}
             _OI_PENDING[selection]=job
             _OI_POOL.submit(_oi_run,selection,job)
-        if 'result' in job:
-            payload,status=job['result']
-            return jsonify(payload),status
+        result=job.get('result')
         snapshot=job.get('snapshot')
-        if snapshot and str(snapshot['updated'])==seen: snapshot=None
-        return jsonify(pending=True,stage=job['stage'],elapsed=int(now-job['started']),snapshot=snapshot),202
+        stage=job['stage']
+        elapsed=int(now-job['started'])
+    # Large replay responses must never serialize under the shared job lock.
+    if result is not None:
+        packed,status=result
+        return app.response_class(zlib.decompress(packed),status=status,mimetype='application/json')
+    if snapshot and str(snapshot['updated'])==seen: snapshot=None
+    return jsonify(pending=True,stage=stage,elapsed=elapsed,snapshot=snapshot),202
 
 INDEX_OI_CACHE={}
 def index_oi_get(path,params=None):
@@ -6555,8 +6620,10 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False,progress=None):
             if progress is not None: progress['stage']='Checking available expiries'
             ck=('contracts',name); cached=INDEX_OI_CACHE.get(ck)
             if not cached or time.time()-cached[0]>300:
-                cached=(time.time(),index_oi_get('option/contract',{'instrument_key':key})); INDEX_OI_CACHE[ck]=cached
-            expiries=sorted({str(x['expiry']) for x in cached[1] if str(x.get('expiry',''))>=day})
+                # Only expiry dates are used by this endpoint.
+                dates={str(contract.get('expiry','')) for contract in index_oi_get('option/contract',{'instrument_key':key})}
+                cached=(time.time(),dates); INDEX_OI_CACHE[ck]=cached
+            expiries=sorted(x for x in cached[1] if x>=day)
             if not expiries: raise ValueError('No available expiries')
             expiry=expiry or expiries[0]
             if expiry not in expiries: return jsonify(message='Expiry unavailable'),400
@@ -6571,7 +6638,11 @@ def index_oi_collect(name,expiry='',tf='5',record_only=False,progress=None):
                     if any(not math.isfinite(v) or v<0 for v in vals): raise ValueError('Invalid OI')
                     rows.append(dict(spot=x.get('underlying_spot_price'),strike=float(x['strike_price']),ce=vals[0],pe=vals[1],dc=vals[0]-vals[2],dp=vals[1]-vals[3]))
                 if not rows or len({x['strike'] for x in rows})!=len(rows): raise ValueError('Incomplete chain')
+                del chain
                 cached=(time.time(),rows); INDEX_OI_CACHE[ck]=cached
+                for old in list(INDEX_OI_CACHE):
+                    if old[:2]==('chain',name) and old!=ck and time.time()-INDEX_OI_CACHE[old][0]>=15:
+                        INDEX_OI_CACHE.pop(old,None)
             stamp,rows=cached; ce=sum(x['ce'] for x in rows); pe=sum(x['pe'] for x in rows)
             storekey='indexoi:'+name+':'+expiry+':'+day
             samples=_market_cache_read('oi',storekey)[0] or []

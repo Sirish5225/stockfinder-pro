@@ -1208,7 +1208,7 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
 <div class="io-card pe"><div class="io-label">Put OI (PE)</div><strong>—</strong></div>
 <div class="io-card"><div class="io-label">Dominant side</div><strong>—</strong></div>
 <div class="io-card"><div class="io-label">Total OI</div><strong>—</strong></div></div>
-<div id="io-content" hidden><div class="io-grid" id="io-top"></div><div class="io-body"><div class="io-card"><h3 id="io-price-title">Index price</h3><div id="io-terminal"><div class="io-tools"><button onclick="ioTool('in')">＋</button><button onclick="ioTool('out')">−</button><button onclick="ioTool('reset')">Reset</button><button onclick="ioTool('line')">Horizontal line</button><button onclick="ioTool('clear')">Clear lines</button><button id="io-ema9" aria-pressed="false" onclick="ioTool('ema9')">EMA 9</button><button id="io-ema20" aria-pressed="false" onclick="ioTool('ema20')">EMA 20</button><button onclick="ioTool('full')">⛶ Fullscreen</button></div><div id="io-ohlc" aria-live="off">Waiting for price candles</div><div id="io-price" class="io-chart"></div></div><div class="io-combined-head"><h3>Strike-wise OI Change</h3><label><input type="checkbox" id="strike-show" checked> Show OI</label></div><div id="strike-wrap"><canvas id="strike-canvas" aria-label="Strike-wise call and put open interest"></canvas><div id="strike-tip" hidden></div></div><div class="strike-legend"><span style="color:#76e88a">■ Put OI</span><span style="color:#ee686e">■ Call OI</span><span>▨ Increase</span><span>□ Decrease</span></div><div class="strike-time-panel"><div id="strike-replay-label" aria-live="polite">Waiting for OI snapshots</div><div class="strike-time-row"><span id="strike-session-open">09:15</span><div class="strike-range" id="strike-range"><div class="strike-track"></div><div class="strike-fill" id="strike-fill"></div><input id="strike-start" aria-label="OI range start time" type="range" min="0" max="1" value="0" step="1" disabled><input id="strike-end" aria-label="OI range end time" type="range" min="0" max="1" value="1" step="1" disabled></div><span id="strike-session-end">--:--</span></div><div class="strike-selected"><span>From <b id="strike-from">--:--</b></span><span>To <b id="strike-to">--:--</b></span><button type="button" class="filter-btn" id="strike-latest">Latest</button></div><div id="strike-controls"></div><div id="strike-summary" style="padding:8px 0;color:#dce5ef;font-size:13px"></div></div><small id="io-compare-note"></small></div><div class="io-card" style="overflow:auto"><h3>Strike-wise OI · Top 5</h3><table><thead><tr><th>Strike</th><th>Call OI (Δ)</th><th>Put OI (Δ)</th></tr></thead><tbody id="io-rows"></tbody></table></div></div><div class="io-foot"><div class="io-grid" id="io-bottom"></div><div class="io-card gold" id="io-insight"></div></div></div></section></div>
+<div class="io-grid" id="io-top" hidden></div><div class="io-card" style="margin:12px 0"><h3 id="io-price-title">Index price</h3><div id="io-terminal"><div class="io-tools"><button onclick="ioTool('in')">＋</button><button onclick="ioTool('out')">−</button><button onclick="ioTool('reset')">Reset</button><button onclick="ioTool('line')">Horizontal line</button><button onclick="ioTool('clear')">Clear lines</button><button id="io-ema9" aria-pressed="false" onclick="ioTool('ema9')">EMA 9</button><button id="io-ema20" aria-pressed="false" onclick="ioTool('ema20')">EMA 20</button><button onclick="ioTool('full')">⛶ Fullscreen</button></div><div id="io-ohlc" aria-live="off">Waiting for price candles</div><div id="io-price" class="io-chart"></div></div></div><div id="io-content" hidden><div class="io-body"><div class="io-card"><div class="io-combined-head"><h3>Strike-wise OI Change</h3><label><input type="checkbox" id="strike-show" checked> Show OI</label></div><div id="strike-wrap"><canvas id="strike-canvas" aria-label="Strike-wise call and put open interest"></canvas><div id="strike-tip" hidden></div></div><div class="strike-legend"><span style="color:#76e88a">■ Put OI</span><span style="color:#ee686e">■ Call OI</span><span>▨ Increase</span><span>□ Decrease</span></div><div class="strike-time-panel"><div id="strike-replay-label" aria-live="polite">Waiting for OI snapshots</div><div class="strike-time-row"><span id="strike-session-open">09:15</span><div class="strike-range" id="strike-range"><div class="strike-track"></div><div class="strike-fill" id="strike-fill"></div><input id="strike-start" aria-label="OI range start time" type="range" min="0" max="1" value="0" step="1" disabled><input id="strike-end" aria-label="OI range end time" type="range" min="0" max="1" value="1" step="1" disabled></div><span id="strike-session-end">--:--</span></div><div class="strike-selected"><span>From <b id="strike-from">--:--</b></span><span>To <b id="strike-to">--:--</b></span><button type="button" class="filter-btn" id="strike-latest">Latest</button></div><div id="strike-controls"></div><div id="strike-summary" style="padding:8px 0;color:#dce5ef;font-size:13px"></div></div><small id="io-compare-note"></small></div><div class="io-card" style="overflow:auto"><h3>Strike-wise OI · Top 5</h3><table><thead><tr><th>Strike</th><th>Call OI (Δ)</th><th>Put OI (Δ)</th></tr></thead><tbody id="io-rows"></tbody></table></div></div><div class="io-foot"><div class="io-grid" id="io-bottom"></div><div class="io-card gold" id="io-insight"></div></div></div></section></div>
       <!-- ================= WATCHLIST VIEW ================= -->
       <div id="view-watchlist" style="display: none;">
         <div class="panel">
@@ -1884,7 +1884,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     function switchTab(tab) {
       if(tab!=='zones')zcClose();
       if (currentTab === 'zones' && tab !== 'zones') {zoneRequestSequence++;zoneController?.abort();}
-      if(currentTab==='pullback' && tab!=='pullback'){++ioSeq;ioRequest?.abort();ioRequest=null;}
+      if(currentTab==='pullback' && tab!=='pullback'){++ioSeq;ioRequest?.abort();ioRequest=null;ioPriceJob?.abort();ioPriceJob=null;}
       if(currentTab==='analytics'&&tab!=='analytics'){sfaSeq++;sfaRequest?.abort();clearTimeout(sfaTimer);sfaLoaded='';}
       currentTab = tab;
       if(tab!=='pullback'&&window.oiDeferredStocks){window.oiDeferredStocks=false;fetchData();fetchSmartORBSignals();}
@@ -3356,14 +3356,92 @@ window.addEventListener('hashchange',()=>{if(location.hash==='#options'&&current
 function ioCurrentDate(ts=Date.now()/1000){
  return new Date(ts*1000+19800000).toISOString().slice(0,10);
 }
+let ioPriceKey='',ioPriceJob=null,ioPriceRows=[],ioPriceStamp=0;
+function ioBasicPrice(bars){
+ const el=ioEl('io-price'),cv=document.createElement('canvas');
+ const w=cv.width=Math.max(el.clientWidth,320)*2,h=cv.height=640,g=cv.getContext('2d');
+ cv.style.cssText='display:block;width:100%;height:100%';
+ const low=Math.min(...bars.map(b=>b.low)),high=Math.max(...bars.map(b=>b.high));
+ const y=v=>30+(high-v)/(high-low||1)*(h-90),step=(w-144)/bars.length;
+ g.font='21px sans-serif';g.fillStyle='#aab8c9';
+ for(let i=0;i<5;i++){
+  const v=low+(high-low)*i/4;
+  g.fillStyle='#223046';g.fillRect(0,y(v),w-134,1);
+  g.fillStyle='#aab8c9';g.fillText(v.toFixed(2),w-125,y(v)+6);
+ }
+ bars.forEach((b,i)=>{
+  const x=step*(i+.5),width=Math.min(34,Math.max(1,step*.72));
+  g.fillStyle=b.close>=b.open?'#26a69a':'#ef5350';
+  g.fillRect(x,y(b.high),2,Math.max(1,y(b.low)-y(b.high)));
+  g.fillRect(x-width/2,y(Math.max(b.close,b.open)),width,Math.max(2,Math.abs(y(b.close)-y(b.open))));
+  if(i%Math.max(1,Math.ceil(130/step))===0){g.fillStyle='#aab8c9';g.fillText(ioTime(b.time),Math.max(0,x-26),h-12)}
+ });
+ el.replaceChildren(cv);el.dataset.basic='1';ioShowOHLC(bars.at(-1));
+}
+function ioPaintPrice(index,tf,bars,stale){
+ const last=bars.at(-1),day=ioDay(last.time),view=[index,tf,day].join('|');
+ const el=ioEl('io-price'),title=ioEl('io-price-title'),z=ioCharts['io-price'];
+ ioEl('io-terminal').hidden=false;
+ if(view!==ioViewKey&&z){
+  z.fitted=false;z.manualZoom=false;z.drawing=false;
+  for(const line of z.lines||[])z.s.removePriceLine(line);
+  z.lines=[];z.c.priceScale('right').applyOptions({autoScale:true});
+ }
+ ioViewKey=view;
+ let basic=false;
+ try{
+  if(!window.LightweightCharts)throw Error('Basic view');
+  if(el.dataset.basic){el.replaceChildren();delete el.dataset.basic}
+  ioChart('io-price',bars);
+ }catch(err){
+  if(ioCharts['io-price']){try{ioCharts['io-price'].c.remove()}catch{}delete ioCharts['io-price']}
+  ioBasicPrice(bars);basic=true;
+ }
+ ioEl('io-terminal').querySelector('.io-tools').style.display=basic?'none':'';
+ title.textContent=[index,tf+' min',day+' '+ioTime(last.time)+' IST',last.forming?'Forming':'Close',last.close.toFixed(2),stale?'Last available · checking for updates':'',bars.some(b=>b.incomplete)?'Gaps in history':'',basic?'Basic chart':''].filter(Boolean).join(' · ');
+ title.style.color=stale?'#f5b942':'';
+}
+async function ioRefreshPrice(force=false){
+ if(currentTab!=='pullback'||document.hidden)return;
+ const index=ioEl('io-index').value,tf=ioEl('io-tf').value,key=index+'|'+tf;
+ const title=ioEl('io-price-title');
+ if(key!==ioPriceKey){
+  ioPriceJob?.abort();ioPriceJob=null;ioPriceKey=key;ioPriceRows=[];ioPriceStamp=0;
+  ioEl('io-terminal').hidden=true;
+  title.textContent=index+' · '+tf+' min · Fetching index candles…';
+ }
+ if(ioPriceJob||(!force&&Date.now()-ioPriceStamp<8000))return;
+ const ctl=ioPriceJob=new AbortController(),deadline=setTimeout(()=>ctl.abort(),12000);
+ try{
+  const r=await fetch('/api/index-price?'+new URLSearchParams({index,tf}),{cache:'no-store',signal:ctl.signal});
+  const d=await r.json().catch(()=>null);
+  if(ctl!==ioPriceJob||key!==ioPriceKey||currentTab!=='pullback')return;
+  if(r.status===202){title.textContent=index+' · '+tf+' min · Waiting for index feed…';return;}
+  if(!r.ok||!d?.price?.length||d.index!==index||String(d.price_tf)!==tf)throw Error(d?.message||'Index chart HTTP '+r.status);
+  ioPriceRows=d.price;ioPriceStamp=Date.now();
+  ioPaintPrice(index,tf,d.price,d.price_stale);
+  if(typeof strikeLive!=='undefined'&&strikeLive&&strikeIndex===index+'|'+ioEl('io-exp').value){
+   strikeLive.price=d.price;
+   try{strikeReplayDraw()}catch{}
+  }
+ }catch(e){
+  if(ctl!==ioPriceJob)return;
+  ioPriceStamp=Date.now();
+  title.style.color='#f5b942';
+  title.textContent=index+' · '+tf+' min · '+(ctl.signal.aborted?'Chart timeout':e.message)+(ioPriceRows.length?' · Last available '+ioDay(ioPriceRows.at(-1).time)+' '+ioTime(ioPriceRows.at(-1).time)+' IST':'')+' · Retrying';
+ }finally{clearTimeout(deadline);if(ctl===ioPriceJob)ioPriceJob=null}
+}
+setInterval(()=>ioRefreshPrice(),2000);
+
 async function ioLoad(auto=false){
+ void ioRefreshPrice(!auto);
  if(auto&&ioRequest)return;
  ioRequest?.abort();
  const ctl=ioRequest=new AbortController(),seq=++ioSeq;
  const index=ioEl('io-index').value,expiry=ioEl('io-exp').value,tf=ioEl('io-tf').value;
  const status=ioEl('io-status'),content=ioEl('io-content');
  const same=ioShown===index+'|'+expiry+'|'+tf && !content.hidden;
- if(!same)content.hidden=true;
+ if(!same){content.hidden=true;ioEl('io-top').hidden=true;}
  ioEl('io-wait').hidden=same;
  if(!expiry)ioEl('io-exp').replaceChildren(new Option('Auto expiry',''));
  const start=Date.now();
@@ -3373,7 +3451,7 @@ async function ioLoad(auto=false){
  };
  update();
  function showOptionChain(d){
-  ioEl('io-wait').hidden=true;
+  ioEl('io-wait').hidden=true;ioEl('io-top').hidden=false;
   ioShown=index+'|'+d.expiry+'|'+tf;
   ioLastTime=new Date(d.updated*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST';
   ioEl('io-exp').replaceChildren(...d.expiries.map(x=>new Option(x,x,x===d.expiry,x===d.expiry)));ioEl('io-content').hidden=false;const side=d.pe>d.ce?'Put':d.ce>d.pe?'Call':'Equal';const pct=(v,base)=>base>0?(100*v/base).toFixed(2)+'%':'N/A';const delta=(v,base)=>`<span class="${v>=0?'io-up':'io-down'}">${ioSign(v)} (${pct(v,base)})</span>`;const diff=Math.abs(d.pe-d.ce), dominance=pct(diff,Math.min(d.ce,d.pe));const card=(a,b,c='',cls='')=>`<div class="io-card ${cls}"><div class="io-label">${a}</div><strong>${b}</strong><small>${c}</small></div>`;ioEl('io-top').innerHTML=card('↗ Call OI (CE) · All strikes',ioFmt(d.ce),delta(d.dc,d.ce-d.dc),'ce')+card('↗ Put OI (PE) · All strikes',ioFmt(d.pe),delta(d.dp,d.pe-d.dp),'pe')+card('Dominant side',side==='Equal'?'Equal OI':side+' Side Dominant',side==='Equal'?'Same total OI':`${side} OI is ${dominance} higher`,side==='Call'?'ce':side==='Put'?'pe':'gold')+card('▤ Total OI',ioFmt(d.ce+d.pe),delta(d.dc+d.dp,d.ce+d.pe-d.dc-d.dp));ioEl('io-bottom').innerHTML=card('Call OI Change',ioSign(d.dc),delta(d.dc,d.ce-d.dc),'ce')+card('Put OI Change',ioSign(d.dp),delta(d.dp,d.pe-d.dp),'pe')+card('OI Difference',ioFmt(diff),side+' higher')+card('PCR (OI)',d.ce?(d.pe/d.ce).toFixed(2):'N/A','Put / Call','gold');const max=Math.max(1,...d.rows.flatMap(x=>[x.ce,x.pe]));const cell=(v,change,color)=>`${ioFmt(v)} <span class="${change>=0?'io-up':'io-down'}">(${ioSign(change)})</span><div class="io-bar"><i style="width:${100*v/max}%;background:${color}"></i></div>`;ioEl('io-rows').innerHTML=d.rows.map(x=>`<tr class="${x.atm?'io-atm':''}"><td>${x.strike.toLocaleString('en-IN')}</td><td>${cell(x.ce,x.dc,'#ee686e')}</td><td>${cell(x.pe,x.dp,'#76e88a')}</td></tr>`).join('');ioEl('io-insight').innerHTML=`<h3 style="color:#ffcb56">✦ Key Insight</h3><div>${side} side OI ${side==='Equal'?'is equal':'higher by '+ioFmt(diff)+' ('+dominance+')'}</div><div>Call change: ${delta(d.dc,d.ce-d.dc)}</div><div>Put change: ${delta(d.dp,d.pe-d.dp)}</div><div>${d.dc===d.dp?'Equal net OI change':(d.dp>d.dc?'Put':'Call')+' side has higher net OI change'}</div><small>Compared with previous session. OI alone does not establish market direction.</small>`;
@@ -3388,7 +3466,7 @@ async function ioLoad(auto=false){
  async function getOI(quick){
    clearTimeout(deadline);
    deadline=setTimeout(()=>ctl.abort(),quick?24000:15000);
-   const url='/api/index-oi?'+new URLSearchParams({index,expiry,tf,summary:quick?'1':'0'});
+   const url='/api/index-oi?'+new URLSearchParams({index,expiry,tf,summary:quick?'1':'0',separate_price:'1'});
    const r=await fetch(url,{cache:'no-store',signal:ctl.signal});
    if(r.redirected||r.status===401||r.status===403)throw Error('Check your login and subscription');
    const d=await r.json().catch(()=>null);
@@ -3402,8 +3480,7 @@ async function ioLoad(auto=false){
     window.oiInitial=null;
     showOptionChain({...seed,quick:true});
     partial=true;
-    ioEl('io-terminal').hidden=true;
-    ioEl('io-price-title').textContent=index+' · Checking the latest chart';
+
     stage='Saved snapshot '+ioLastTime+' · Checking for updates';update();
   }
   const quick=await getOI(true);
@@ -3411,46 +3488,18 @@ async function ioLoad(auto=false){
   rendering=true;
   showOptionChain({...quick,quick:true});
   partial=true;rendering=false;
-  if(!same){
-    ioEl('io-terminal').hidden=true;
-    ioEl('io-price-title').textContent=index+' · '+tf+' min · Loading chart…';
-  }
   stage=(quick.saved?'Saved snapshot ':'OI snapshot ')+ioLastTime+' · Loading charts';update();
   const d=await getOI(false);
   if(seq!==ioSeq)return;
   rendering=true;
   if(d.updated!==quick.updated||d.expiry!==quick.expiry)showOptionChain(d);
-  const today=ioCurrentDate(d.updated);
-  const price=d.price||[],last=price.at(-1);
-  const previous=last&&ioDay(last.time)<today;
-  const waiting='Price candles unavailable · retrying';
-  const viewKey=[index,tf,last?ioDay(last.time):''].join('|');
-  const chartState=ioCharts['io-price'];
-  if(viewKey!==ioViewKey){
-   if(chartState){
-    chartState.fitted=false;chartState.manualZoom=false;chartState.drawing=false;
-    for(const line of chartState.lines||[]) chartState.s.removePriceLine(line);
-    chartState.lines=[];chartState.c.priceScale('right').applyOptions({autoScale:true});
-   }
-   ioViewKey=viewKey;
-  }
-  ioEl('io-terminal').hidden=!price.length;
-  if(price.length)ioChart('io-price',price);
-  if(partial){
-   try{strikeUpdate(d,index)}catch(err){console.warn('Strike chart',err);}
-  }
-  const spot=Number(d.spot);
-  const fmtPrice=n=>n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
-  ioEl('io-price-title').textContent=[index,tf+' min',d.market_hours?'Market hours':'Outside market hours',last?(previous?'Last available session ':'Session ')+ioDay(last.time)+' IST':waiting,
-    last?ioTime(last.time)+' · '+(last.forming?'Forming ':'Close ')+fmtPrice(last.close):'',last&&d.price_stale?'Checking for newer candles':'',
-    price.some(x=>x.incomplete)?'Missing minutes':'',
-    spot>0?'Option chain spot '+fmtPrice(spot):''].filter(Boolean).join(' · ');
-  ioEl('io-price-title').style.color=d.price_stale?'#f5b942':'';
-  ioEl('io-status').textContent=(d.market_hours?'Market hours · ':'Outside regular market hours · ')+'Market snapshot received '+new Date(d.updated*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST · '+(price.length?(Number.isFinite(last.ema20)?'':'Insufficient EMA history · '):'Price candles unavailable · ')+(d.charts[0].length?'':'No recorded OI history');
+  d.price=ioPriceRows;
+  try{strikeUpdate(d,index)}catch(err){console.warn('Strike chart',err);}
+  ioEl('io-status').textContent=(d.market_hours?'Market hours · ':'Outside regular market hours · ')+'Market snapshot received '+new Date(d.updated*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST · '+(d.charts[0].length?'':'No recorded OI history');
  }catch(e){
   if(seq!==ioSeq)return;
   const msg=ctl.signal.aborted?(stage.includes('Loading charts')?'Chart refresh timed out':'Option chain timed out'):rendering?'Data received but the display failed':e.message;
-  if(partial)ioEl('io-price-title').textContent=index+' · Last snapshot '+ioLastTime;
+
   status.textContent=index+' · '+msg+(partial?' · OI as of '+ioLastTime:same&&!rendering?' · Last snapshot '+ioLastTime:'')+' · Press Refresh or wait for the next check.';
   if(!partial&&!same)ioEl('io-wait').hidden=true;
   if(rendering)console.error('Options display',e);
@@ -3464,7 +3513,7 @@ document.addEventListener('visibilitychange',()=>{
  if(!document.hidden&&currentTab==='pullback')ioLoad(true);
 });
 </script><style id="io-premium">
-#ioi #io-wait[hidden],#ioi #io-terminal[hidden],#ioi #io-content[hidden]{display:none!important}#ioi{container-type:inline-size;min-width:0;color:#e5edf7}#ioi .io-card,#ioi .io-body>div{min-width:0}#ioi h2{font-size:20px;color:#fff;margin:0}#ioi .toolbar{padding:0;margin:0;background:none;box-shadow:none;border:0;gap:7px;justify-content:flex-end}#ioi .io-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}#ioi .io-tabs{display:flex;gap:6px;flex-wrap:wrap}#ioi .io-tabs button{padding:8px 14px;background:#101b25;border:1px solid #344454;border-radius:9px;color:#e8edf4;font-weight:700;cursor:pointer}#ioi .io-tabs button.active{border-color:#ffba38;background:linear-gradient(#47320b,#161309);box-shadow:0 0 13px #f9a61466,inset 0 0 9px #ffb52244;color:white}#ioi select{max-width:150px;padding:8px 26px 8px 9px;font-size:11px}#io-status{font-size:11px;color:#a0afbf;margin:6px 0}#ioi .io-grid{gap:10px;margin:10px 0;grid-template-columns:repeat(4,minmax(0,1fr))}#ioi .io-card{background:linear-gradient(145deg,#121c27,#080d14);border:1px solid #344654;border-radius:12px;padding:12px;box-shadow:inset 0 0 18px #7aa8cf0b;color:#dce6ef;overflow:hidden}#ioi .io-card.ce{border-color:#168d60;background:radial-gradient(ellipse at top left,#07523888,transparent 85%),#071811;box-shadow:inset 0 0 20px #00e38a18,0 0 12px #00e38a18}#ioi .io-card.pe{border-color:#a33c50;background:radial-gradient(ellipse at top left,#68213188,transparent 85%),#1b0c13;box-shadow:inset 0 0 20px #ff456622,0 0 12px #ff45661a}#ioi .io-card.gold{border-color:#9a762d;background:linear-gradient(135deg,#30230e,#10131a)}#ioi .io-card strong{font-size:clamp(16px,2cqw,26px);margin:4px 0;color:#fff;overflow-wrap:anywhere}#ioi .io-card small{font-size:11px;line-height:1.5;display:block}#ioi .io-label{font-size:12px;font-weight:700}#ioi .io-body{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:10px;align-items:start}#ioi h3{font-size:14px;color:#f2f6fc;margin:0 0 6px}#ioi .io-chart{height:145px;position:relative;overflow:hidden}#ioi #io-price{height:170px}#ioi .io-empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;font-size:12px;color:#9aaabd;background:#090f17;z-index:5;padding:12px}#ioi table{width:100%;table-layout:fixed;white-space:normal}#ioi td,#ioi th{padding:9px 4px;font-size:11px;white-space:normal;overflow-wrap:anywhere;position:static}#ioi td:first-child,#ioi th:first-child{width:23%}#ioi .io-bar{height:5px;border-radius:4px;margin-top:5px;background:#23303d;overflow:hidden}#ioi .io-bar i{display:block;height:100%;border-radius:4px}#ioi .io-up{color:#35e4a0}#ioi .io-down{color:#ff647b}#ioi .io-foot{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:10px;margin-top:10px}#ioi #io-bottom{margin:0}#ioi #io-insight{font-size:12px;line-height:1.7}#ioi .io-chart-note{font-size:10px;color:#9aaabd;margin-top:5px}#ioi .io-atm td{background:#d99b1715}#ioi .io-atm td:first-child{color:#ffcf62;font-weight:bold}@container(max-width:1000px){#ioi .io-foot{grid-template-columns:1fr}}@container(max-width:740px){#ioi .io-body{grid-template-columns:1fr}#ioi .io-grid{grid-template-columns:repeat(2,minmax(0,1fr))}#ioi .io-head{align-items:flex-start}#ioi .toolbar{justify-content:flex-start}#ioi .io-chart{height:170px}}@container(max-width:420px){#ioi .io-card{padding:9px}#ioi .io-tabs button{padding:8px}#ioi td,#ioi th{font-size:10px}}
+#ioi #io-top[hidden],#ioi #io-wait[hidden],#ioi #io-terminal[hidden],#ioi #io-content[hidden]{display:none!important}#ioi{container-type:inline-size;min-width:0;color:#e5edf7}#ioi .io-card,#ioi .io-body>div{min-width:0}#ioi h2{font-size:20px;color:#fff;margin:0}#ioi .toolbar{padding:0;margin:0;background:none;box-shadow:none;border:0;gap:7px;justify-content:flex-end}#ioi .io-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}#ioi .io-tabs{display:flex;gap:6px;flex-wrap:wrap}#ioi .io-tabs button{padding:8px 14px;background:#101b25;border:1px solid #344454;border-radius:9px;color:#e8edf4;font-weight:700;cursor:pointer}#ioi .io-tabs button.active{border-color:#ffba38;background:linear-gradient(#47320b,#161309);box-shadow:0 0 13px #f9a61466,inset 0 0 9px #ffb52244;color:white}#ioi select{max-width:150px;padding:8px 26px 8px 9px;font-size:11px}#io-status{font-size:11px;color:#a0afbf;margin:6px 0}#ioi .io-grid{gap:10px;margin:10px 0;grid-template-columns:repeat(4,minmax(0,1fr))}#ioi .io-card{background:linear-gradient(145deg,#121c27,#080d14);border:1px solid #344654;border-radius:12px;padding:12px;box-shadow:inset 0 0 18px #7aa8cf0b;color:#dce6ef;overflow:hidden}#ioi .io-card.ce{border-color:#168d60;background:radial-gradient(ellipse at top left,#07523888,transparent 85%),#071811;box-shadow:inset 0 0 20px #00e38a18,0 0 12px #00e38a18}#ioi .io-card.pe{border-color:#a33c50;background:radial-gradient(ellipse at top left,#68213188,transparent 85%),#1b0c13;box-shadow:inset 0 0 20px #ff456622,0 0 12px #ff45661a}#ioi .io-card.gold{border-color:#9a762d;background:linear-gradient(135deg,#30230e,#10131a)}#ioi .io-card strong{font-size:clamp(16px,2cqw,26px);margin:4px 0;color:#fff;overflow-wrap:anywhere}#ioi .io-card small{font-size:11px;line-height:1.5;display:block}#ioi .io-label{font-size:12px;font-weight:700}#ioi .io-body{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:10px;align-items:start}#ioi h3{font-size:14px;color:#f2f6fc;margin:0 0 6px}#ioi .io-chart{height:145px;position:relative;overflow:hidden}#ioi #io-price{height:170px}#ioi .io-empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;font-size:12px;color:#9aaabd;background:#090f17;z-index:5;padding:12px}#ioi table{width:100%;table-layout:fixed;white-space:normal}#ioi td,#ioi th{padding:9px 4px;font-size:11px;white-space:normal;overflow-wrap:anywhere;position:static}#ioi td:first-child,#ioi th:first-child{width:23%}#ioi .io-bar{height:5px;border-radius:4px;margin-top:5px;background:#23303d;overflow:hidden}#ioi .io-bar i{display:block;height:100%;border-radius:4px}#ioi .io-up{color:#35e4a0}#ioi .io-down{color:#ff647b}#ioi .io-foot{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:10px;margin-top:10px}#ioi #io-bottom{margin:0}#ioi #io-insight{font-size:12px;line-height:1.7}#ioi .io-chart-note{font-size:10px;color:#9aaabd;margin-top:5px}#ioi .io-atm td{background:#d99b1715}#ioi .io-atm td:first-child{color:#ffcf62;font-weight:bold}@container(max-width:1000px){#ioi .io-foot{grid-template-columns:1fr}}@container(max-width:740px){#ioi .io-body{grid-template-columns:1fr}#ioi .io-grid{grid-template-columns:repeat(2,minmax(0,1fr))}#ioi .io-head{align-items:flex-start}#ioi .toolbar{justify-content:flex-start}#ioi .io-chart{height:170px}}@container(max-width:420px){#ioi .io-card{padding:9px}#ioi .io-tabs button{padding:8px}#ioi td,#ioi th{font-size:10px}}
 #ioi #io-price{height:270px}#ioi #io-combined{height:245px}#ioi .io-combined-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 6px;font-size:11px}#ioi .io-combined-head h3{margin:0 auto 0 0}#view-pullback{width:100%;min-width:0;max-width:100%;overflow-x:hidden}#ioi .io-body>div{min-width:0;max-width:100%}@container(max-width:900px){#ioi .io-body{grid-template-columns:minmax(0,1fr)}}
 #ioi #io-terminal{min-width:0;background:#0b111a}#ioi #io-price{height:340px;width:100%;overflow:hidden}#ioi .io-tools{display:flex;flex-wrap:wrap;gap:5px;padding:7px}#ioi .io-tools button{background:#15202c;color:#dce7f4;border:1px solid #354454;border-radius:5px;padding:6px 9px;cursor:pointer;font-size:11px}#ioi .io-tools button:hover{border-color:#f5b942;color:#f5b942}#io-ohlc{font-size:11px;padding:6px 8px;color:#c5d5e5;font-variant-numeric:tabular-nums}#io-terminal:fullscreen{background:#0b111a;display:flex;flex-direction:column;padding:12px}#io-terminal:fullscreen #io-price{flex:1;height:auto!important}#ioi .io-body{grid-template-columns:minmax(0,1.65fr) minmax(0,1fr)}@container(max-width:1050px){#ioi .io-body{grid-template-columns:minmax(0,1fr)}}
 #ioi .io-chart table{width:auto!important;table-layout:auto!important;border-collapse:separate!important}#ioi .io-chart td{padding:0!important;border:0!important;width:auto;overflow:visible!important}#ioi .io-chart tr:hover td{background:transparent!important}#ioi .io-chart td:first-child{width:auto}#ioi .io-chart{max-width:100%;min-width:0}#ioi .io-chart canvas{max-width:none!important}</style><style>#ioi .io-body{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}#ioi .io-card small,#ioi #io-insight,#ioi td,#ioi th{font-size:13px}#ioi h3{font-size:15px}#ioi #io-price{height:300px}#ioi #io-combined{height:220px}#ioi .io-tools button{font-size:12px}#ioi .io-foot{margin-bottom:65px}#ioi .io-body>div:nth-child(2){align-self:start}#ioi .io-chart table{white-space:nowrap!important}#ioi .io-chart td{font-size:inherit!important}@container(max-width:1050px){#ioi .io-body{grid-template-columns:minmax(0,1fr)}}@container(max-width:500px){#ioi td,#ioi th{font-size:11px}#ioi #io-price{height:260px}}</style><style id="io-layout-repair">

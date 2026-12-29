@@ -1350,6 +1350,7 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
                 <option value="20">Within 20% of CMP</option>
                 <option value="all" selected>All Zones</option>
               </select>
+              <button type="button" class="filter-btn" onclick="showAllZones()">Clear all filters</button>
               <button class="filter-btn" onclick="fetchZones(currentZoneTF,null,true)">↻ Rescan</button><label style="font-size:.75rem"><input id="sfp-new-today" type="checkbox" onchange="if(this.checked)document.getElementById('zones-cmp-distance').value='all';renderZonesTable()"> New today</label><label style="font-size:.75rem"><input id="sfp-new-first" type="checkbox" checked onchange="renderZonesTable()"> Newest first</label><input type="text" id="zones-search" class="search-box mono" placeholder="🔍 SEARCH SYMBOL..." oninput="renderZonesTable()" style="width: 160px; padding: 0.4rem 0.8rem; font-size: 0.75rem;" />
               <div class="filter-wrapper" id="tf-buttons-wrapper">
                 <button class="filter-btn" id="tf-btn-15minute" onclick="fetchZones('15minute', this)">15 Min</button>
@@ -1360,6 +1361,7 @@ body.sfp-auth .brand-signup,body.sfp-auth .sfp-auth-logo{font-size:20px!importan
                 <button class="filter-btn" id="tf-btn-quarter" onclick="fetchZones('quarter', this)">Quarterly</button>
                 <button class="filter-btn" id="tf-btn-halfyear" onclick="fetchZones('halfyear', this)">Half-Yearly</button>
               </div>
+              <div id="zone-match-count" style="flex:1 0 100%;grid-column:1/-1;font-size:12px;color:var(--muted);line-height:1.6" aria-live="polite"></div>
             </div>
           </div>
 
@@ -1470,8 +1472,13 @@ function miniClose(){if(miniDialog&&miniDialog.open)miniDialog.close();if(miniPo
 function miniExpand(el){miniClose();if(!miniDialog){miniDialog=document.createElement('dialog');miniDialog.className='mini-dialog';miniDialog.setAttribute('aria-label','Expanded stock chart');miniDialog.innerHTML='<div class="mini-dialog-bar"><strong>Expanded chart</strong><div><button type="button" data-fit>↺ Reset</button> <button type="button" data-close aria-label="Close chart">✕ Close</button></div></div><div class="mini-dialog-body"></div>';document.body.append(miniDialog);miniDialog.querySelector('[data-close]').onclick=miniClose;miniDialog.querySelector('[data-fit]').onclick=()=>miniFit(miniPopup);miniDialog.addEventListener('cancel',e=>{e.preventDefault();miniClose();});miniDialog.addEventListener('click',e=>{if(e.target===miniDialog)miniClose();});}miniSource=el;miniPopup=document.createElement('article');miniPopup.className='mini-card mini-expanded';miniPopup.innerHTML='<div class="mini-head"><strong></strong><span></span></div><div class="mini-plot"></div><div class="mini-meta">Loading market candles…</div>';miniPopup.querySelector('strong').textContent=el.dataset.symbol+' · '+document.getElementById('mini-tf').value+'m';miniPopup.querySelector('.mini-head span').textContent=el.querySelector('.mini-head span').textContent;miniDialog.querySelector('.mini-dialog-body').replaceChildren(miniPopup);miniDialog.showModal();if(el._lastData)miniDraw(miniPopup,el._lastData);miniHistoryRefresh();}
 
 function miniToggle(){miniOn=!miniOn;miniReset();}
-function miniReset(){miniClose();miniEpoch++;miniRequest?.abort();miniRequest=null;miniBusy=false;document.getElementById('mini-grid').hidden=!miniOn;document.getElementById('mini-tables').hidden=miniOn;document.getElementById('mini-toggle').textContent=miniOn?'Table view':'Mini charts';for(const el of document.getElementById('mini-grid').children)miniDispose(el);document.getElementById('mini-grid').replaceChildren();if(miniOn){miniBuild();miniRefresh();}}
-function miniBuild(){const grid=document.getElementById('mini-grid');const wanted=new Set(miniMovers.map(s=>s.symbol));for(const el of [...grid.children])if(!wanted.has(el.dataset.symbol)){miniDispose(el);el.remove();}for(const s of miniMovers){let el=[...grid.children].find(e=>e.dataset.symbol===s.symbol);if(!el){el=document.createElement('article');el.className='mini-card';el.dataset.symbol=s.symbol;el.innerHTML='<div class="mini-head"><strong></strong><span></span></div><div class="mini-plot"></div><div class="mini-meta">Loading market candles…</div><div class="mini-actions"><button type="button" data-reset>↺ Reset</button><button type="button" data-expand>⛶ Expand</button></div>';el.querySelector("[data-reset]").onclick=()=>miniFit(el);el.querySelector("[data-expand]").onclick=()=>miniExpand(el);grid.append(el);}el.querySelector('strong').textContent=s.symbol;if(!el.querySelector('.sfp-inline-star'))el.querySelector('strong').insertAdjacentHTML('beforebegin',sfpStar(s.symbol));const price=el.querySelector('.mini-head span');price.textContent='₹'+Number(s.ltp).toFixed(2)+' ('+Number(s.pricePct).toFixed(2)+'%)';price.style.color=Number(s.pricePct)>0?'var(--green)':'var(--red)';grid.append(el);}}
+function miniReset(){miniClose();miniDue.clear();miniEpoch++;miniRequest?.abort();miniRequest=null;miniBusy=false;document.getElementById('mini-grid').hidden=!miniOn;document.getElementById('mini-tables').hidden=miniOn;document.getElementById('mini-toggle').textContent=miniOn?'Table view':'Mini charts';for(const el of document.getElementById('mini-grid').children)miniDispose(el);document.getElementById('mini-grid').replaceChildren();if(miniOn){miniBuild();miniRefresh();}}
+function miniBuild(){const grid=document.getElementById('mini-grid');const wanted=new Set(miniMovers.map(s=>s.symbol));for(const el of [...grid.children])if(!wanted.has(el.dataset.symbol)){miniDispose(el);el.remove();}for(const s of miniMovers){let el=[...grid.children].find(e=>e.dataset.symbol===s.symbol);if(!el){el=document.createElement('article');el.className='mini-card';el.dataset.symbol=s.symbol;el.innerHTML='<div class="mini-head"><strong></strong><span></span></div><div class="mini-plot"></div><div class="mini-meta">Loading market candles…</div><div class="mini-actions"><button type="button" data-reset>↺ Reset</button><button type="button" data-expand>⛶ Expand</button></div>';el.querySelector("[data-reset]").onclick=()=>miniFit(el);el.querySelector("[data-expand]").onclick=()=>miniExpand(el);grid.append(el);}const name=el.querySelector('strong');
+name.textContent=s.symbol;
+name.tabIndex=0;name.setAttribute('role','button');name.style.cursor='pointer';
+name.onclick=()=>miniExpand(el);
+name.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();miniExpand(el);}};
+if(!el.querySelector('.sfp-inline-star'))el.querySelector('strong').insertAdjacentHTML('beforebegin',sfpStar(s.symbol));const price=el.querySelector('.mini-head span');price.textContent='₹'+Number(s.ltp).toFixed(2)+' ('+Number(s.pricePct).toFixed(2)+'%)';price.style.color=Number(s.pricePct)>0?'var(--green)':'var(--red)';grid.append(el);}}
 function miniDispose(el){if(miniSource===el)miniClose();if(el._observer)el._observer.disconnect();if(el._chart)el._chart.remove();}
 function miniFallback(plot,rows){
  const lastDay=Math.floor(rows.at(-1).time/86400);
@@ -1529,41 +1536,68 @@ function miniRender(el,data){
  el._chart=chart;el._series=chart.addCandlestickSeries({upColor:'#26a69a',downColor:'#ef5350',wickUpColor:'#26a69a',wickDownColor:'#ef5350',borderVisible:false});el._volume=chart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'',lastValueVisible:false,priceLineVisible:false});el._volume.priceScale().applyOptions({scaleMargins:{top:.8,bottom:0}});
  el._observer=new ResizeObserver(()=>{if(plot.clientWidth&&plot.clientHeight)chart.resize(plot.clientWidth,plot.clientHeight)});el._observer.observe(plot);
  chart.subscribeCrosshairMove(p=>{const c=p.seriesData.get(el._series);if(c)meta.textContent=`O ${c.open} H ${c.high} L ${c.low} C ${c.close}`;else meta.textContent=el._status||'';});
- el.querySelector('.mini-head').ondblclick=()=>{if(el!==miniPopup)miniExpand(el);};
+ el.querySelector('.mini-head').ondblclick=e=>{if(el!==miniPopup&&!e.target.closest('strong'))miniExpand(el);};
  }
  const unique=[...new Map(rows.map(r=>[r.time,r])).values()];const signature=JSON.stringify(unique);if(el._signature!==signature){const first=!el._signature;el._series.setData(unique.map(({volume,...r})=>r));el._volume.setData(unique.map(r=>({time:r.time,value:r.volume,color:r.close>=r.open?'#26a69a88':'#ef535088'})));el._rows=unique;if(first||el._historyReady!==data.history_ready)miniFit(el);el._historyReady=data.history_ready;el._signature=signature;}
  el._status=(data.error==='Previous trading session'?'Previous session · ':data.error?'Stale · ':'')+String(data.candles.at(-1)[0]).slice(0,16)+' IST · '+(data.streaming?'Streaming':'Broker snapshot');meta.textContent=el._status;if(el===miniPopup&&!data.history_ready)meta.textContent+=' · Loading history…';
 }
 let miniRequest=null;
+const miniDue=new Map();
+function miniVisible(grid){
+ const bounds=grid.getBoundingClientRect();
+ const w=window.innerWidth,h=window.innerHeight;
+ if(bounds.bottom<=0||bounds.top>=h)return [];
+ return [...grid.children].filter(el=>{
+  const r=el.getBoundingClientRect();
+  return r.bottom>0&&r.top<h&&r.right>0&&r.left<w&&r.height>0;
+ });
+}
 async function miniRefresh(){
  const pane=document.getElementById('sfp-pane-movers'),status=document.getElementById('mini-status');
- if(!miniOn||miniBusy||pane.hidden||currentTab!=='scr'||document.hidden)return;
+ if(!miniOn||miniBusy||miniPopup||pane.hidden||currentTab!=='scr'||document.hidden)return;
  if(!miniMovers.length){status.textContent='Waiting for mover quotes…';return;}
+ const grid=document.getElementById('mini-grid'),visible=miniVisible(grid);
+ const now=Date.now();
+ for(const el of miniDue.keys())if(el.parentNode!==grid)miniDue.delete(el);
+ const batch=visible.filter(el=>!miniDue.has(el)||miniDue.get(el)<=now)
+   .sort((a,b)=>(miniDue.get(a)||0)-(miniDue.get(b)||0)).slice(0,12);
+ if(!batch.length)return;
  miniBusy=true;
  const epoch=miniEpoch,universe=currentUniverse,controller=miniRequest=new AbortController();
  const timer=setTimeout(()=>controller.abort(),18000);
  try{
-  const q=new URLSearchParams({universe,tf:document.getElementById('mini-tf').value,symbols:miniMovers.map(s=>s.symbol).join(',')});
+  const q=new URLSearchParams({universe,tf:document.getElementById('mini-tf').value,symbols:batch.map(el=>el.dataset.symbol).join(',')});
   const r=await fetch('/api/mover-mini-charts?'+q,{cache:'no-store',signal:controller.signal});
   if(!r.ok)throw Error('Chart feed HTTP '+r.status);
   const data=await r.json();
   if(epoch!==miniEpoch||universe!==currentUniverse)return;
-  let count=0,previous=0,waiting=0,failed=0;
-  for(const el of document.getElementById('mini-grid').children){
-   const item=data[el.dataset.symbol];
-   if(!item)continue;
-   const drawn=miniDraw(el,item);
-   if(item.candles?.length&&drawn){count++;if(item.error==='Previous trading session')previous++;}
-   else if(item.loading)waiting++;else failed++;
+  for(const el of batch){
+   if(el.parentNode!==grid)continue;
+   const item=data[el.dataset.symbol]||data[el.dataset.symbol.toUpperCase()]||{error:'Symbol unavailable',candles:[]};
+   if(!item.candles?.length && item.loading){
+     el._started ||= Date.now();
+     if(Date.now()-el._started>15000)item.error='Waiting for broker history · retrying';
+   }else el._started=0;
+   const drawn=item&&miniDraw(el,item);
+   el._ready=!!(item?.candles?.length&&drawn);
+   el._failed=!el._ready&&!item?.loading;
+   const delay=item?.loading?2000:el._failed?15000:item.streaming?1000:8000;
+   miniDue.set(el,Date.now()+delay);
   }
-  status.textContent=count+'/'+miniMovers.length+' with candles'+(previous?' · '+previous+' previous session':'')+(waiting?' · '+waiting+' loading':'')+(failed?' · '+failed+' unavailable · retrying':'');
+  const shown=miniVisible(grid),count=shown.filter(el=>el._ready).length;
+  const failed=shown.filter(el=>el._failed).length;
+  status.textContent=count+'/'+shown.length+' visible charts ready · '+miniMovers.length+' movers'+(failed?' · '+failed+' unavailable · retrying':'');
  }catch(e){
+  if(epoch===miniEpoch)for(const el of batch){
+    miniDue.set(el,Date.now()+5000);
+    el.querySelector('.mini-meta').textContent=(el._ready?'Saved chart':'Feed unavailable')+' · retrying';
+  }
   if(epoch===miniEpoch&&universe===currentUniverse)status.textContent=(e.message?.startsWith('Chart feed HTTP')?e.message:'Chart feed unavailable')+' · retrying';
  }finally{clearTimeout(timer);if(controller===miniRequest){miniBusy=false;miniRequest=null;}}
 }
 let miniHistoryBusy=false;
-async function miniHistoryRefresh(){if(!miniPopup||!miniSource||miniHistoryBusy||document.hidden)return;const popup=miniPopup,source=miniSource;miniHistoryBusy=true;try{const q=new URLSearchParams({universe:currentUniverse,tf:document.getElementById('mini-tf').value,symbols:source.dataset.symbol,history:'1'});const r=await fetch('/api/mover-mini-charts?'+q,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('History feed unavailable');const d=await r.json();if(popup===miniPopup&&d[source.dataset.symbol])miniDraw(popup,d[source.dataset.symbol]);}catch(e){if(popup===miniPopup)popup.querySelector('.mini-meta').textContent='History feed unavailable · retrying';}finally{miniHistoryBusy=false;}}
-window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefresh,1000);setInterval(miniHistoryRefresh,1500);});
+async function miniHistoryRefresh(){if(!miniPopup||!miniSource||miniHistoryBusy||document.hidden)return;const popup=miniPopup,source=miniSource;miniHistoryBusy=true;try{const q=new URLSearchParams({universe:currentUniverse,tf:document.getElementById('mini-tf').value,symbols:source.dataset.symbol,history:'1'});const r=await fetch('/api/mover-mini-charts?'+q,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('History feed unavailable');const d=await r.json();if(popup===miniPopup)miniDraw(popup,d[source.dataset.symbol]||d[source.dataset.symbol.toUpperCase()]||{error:'Symbol unavailable',candles:[]});}catch(e){if(popup===miniPopup)popup.querySelector('.mini-meta').textContent='History feed unavailable · retrying';}finally{miniHistoryBusy=false;}}
+window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefresh,1000);setInterval(miniHistoryRefresh,4000);});
 </script><script>
     let currentTab = 'scr', currentFilter = 'MOMENTUM_STABILITY', currentUniverse = 'FO', currentZoneTF = 'day';
     let marketStocks = [], sectorsData = [], rawZonesData = [];
@@ -1571,6 +1605,24 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     let watchlistReady = false, watchlistBusy = false, watchlistLoading = null;
     const indexPrices = new Map();
     let zoneIndexQuoteAt = 0;
+    const zoneDailyQuotes=new Map();
+    function zoneQuoteUpdate(items){
+      for(const item of items){
+        const q=item.dayQuote;
+        if(!q||!item.symbol)continue;
+        const prev=zoneDailyQuotes.get(item.symbol);
+        if(!prev||prev.asOf<=q.asOf)zoneDailyQuotes.set(item.symbol,q);
+      }
+      if(typeof zcTick==='function'){
+        try{zcTick();}catch(err){console.warn('Daily chart update failed',err);}
+      }
+    }
+    function zoneFreshQuote(symbol,now=Date.now()){
+      const q=zoneDailyQuotes.get(symbol);
+      if(!q||!sfpRegularMarketHours()||q.time!==new Date(now+19800000).toISOString().slice(0,10))return null;
+      const age=now/1000-q.asOf;
+      return age>=-30&&age<90?q:null;
+    }
     let selectedHeatmapSector = null;
     let autoRefreshInterval = null, tickerInterval = null, fetchRequestId = 0;
     let sortColumn = 'pricePct', sortDirection = 'desc';
@@ -1940,6 +1992,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       sfDataEverLoaded=true;
       marketStocks=d.data;
       msQuoteAt=stamp/1000;
+      zoneQuoteUpdate(marketStocks);
       sectorsData=d.sectorSummary?.data||[];
       paintSectors(sectorsData);
       document.getElementById('clock').innerText=d.timestamp||'—';
@@ -2046,6 +2099,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         if(token!==tickerController || token.signal.aborted)return;
         if(json.status === 'success' && json.data.length > 0) {
           indexPrices.clear();
+          zoneQuoteUpdate(json.data);
           for (const item of json.data) { if (['NIFTY 50','NIFTY BANK','SENSEX'].includes(item.symbol)) indexPrices.set(item.symbol, Number(String(item.price).replace(/,/g,''))); }
           zoneIndexQuoteAt = Date.now()/1000;
           if (currentTab === 'zones' && rawZonesData.length) renderZonesTable();
@@ -2582,6 +2636,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     async function fetchZones(tf, btnElement = null, forceRefresh = false) {
       if(currentZoneTF!==tf)zcClose();
       currentZoneTF = tf;
+      document.getElementById('zone-match-count').textContent='';
       const requestSequence = ++zoneRequestSequence;
       zoneController?.abort();
       document.getElementById('sfp-zone-page').textContent='Loading '+currentUniverse+'…';
@@ -2601,12 +2656,14 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
 
       try {
         const startedAt = Date.now();
-        let previousCompleted = -1, cursor = '', firstRequest = true;
+        let previousCompleted = -1, cursor = '', firstRequest = true, nextFull = 0;
         let lastProgressAt = startedAt;
         let failures = 0;
         while (true) {
           if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
-          const url = `/api/zone-screener?tf=${encodeURIComponent(tf)}&universe=${encodeURIComponent(requestUniverse)}${forceRefresh && firstRequest ? '&refresh=1' : ''}${cursor}`;
+          if(document.hidden){await new Promise(resolve=>setTimeout(resolve,2000));lastProgressAt=Date.now();continue;}
+          const progressOnly=Date.now()<nextFull?'&progress_only=1':'';
+          const url = `/api/zone-screener?tf=${encodeURIComponent(tf)}&universe=${encodeURIComponent(requestUniverse)}${forceRefresh && firstRequest ? '&refresh=1' : ''}${cursor}${progressOnly}`;
           firstRequest = false;
           const controller = new AbortController();
           zoneController = controller;
@@ -2633,16 +2690,17 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
           } finally { clearTimeout(timeout); }
           if (requestSequence !== zoneRequestSequence || currentUniverse !== requestUniverse || currentZoneTF !== tf) return;
           if (data.status !== 'success' || !Array.isArray(data.data)) throw new Error(data.message || 'Invalid response');
-          zoneScanState = {running:!data.done, completed:data.completed || 0, total:data.total || 0};
+          zoneScanState = {missing:data.missing||0,running:!data.done, completed:data.completed || 0, total:data.total || 0};
           cursor = data.scan ? '&scan='+encodeURIComponent(data.scan)+'&offset='+(data.offset||0) : '';
+          if(data.source!=='progress')nextFull=data.refreshing&&data.scan?Date.now()+15000:0;
           if (!data.append) rawZonesData = data.data;
           else if (data.data.length) rawZonesData = rawZonesData.concat(data.data);
           const stamp = data.updatedAt ? new Date(data.updatedAt).toLocaleString('en-IN') : '';
-          const coverage = `${rawZonesData.length} zones`+(data.missing ? ` · history unavailable for ${data.missing} instrument(s)` : '');
+          const coverage = `${rawZonesData.length} total zones`+(data.missing ? ` · history unavailable for ${data.missing} instrument(s)` : '');
           const st=document.getElementById('zone-scan-progress');if(st)st.title=(data.missingSymbols||[]).join(', ');
           const phase = !data.done ? `${data.refreshing?'Refreshing':'Scanning'} ${tf.toUpperCase()} · ${data.completed||0}/${data.total||'?'} checked` : 'Scan complete';
           zoneScanNotice([phase, coverage, data.stale?'Includes saved results':null, stamp].filter(Boolean).join(' · '));
-          if (!data.done && (data.completed !== previousCompleted || data.data.length)) renderZonesTable();
+          if (!data.done && data.source!=='progress' && (data.completed !== previousCompleted || data.data.length)) renderZonesTable();
           if (data.done) {
             if (data.message) { zoneScanNotice(data.message + (rawZonesData.length ? ' · showing available results' : '')); renderZonesTable(); return; }
             zoneResponseCache.set(cacheKey, {data: data.data, savedAt: Date.now(), stale:!!data.stale, missing:data.missing||0, updatedAt:data.updatedAt||null});
@@ -2711,7 +2769,20 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
     setInterval(()=>{if(!document.hidden && currentTab==='zones')loadSectorContext();},4000);
     setInterval(()=>{if(!document.hidden && currentTab==='zones' && !zoneScanState?.running)fetchZones(currentZoneTF);},60000);
     let sfpZonePageIndex=0,sfpZoneFilterKey="";
+    function showAllZones(keepSearch=false){
+      if(!keepSearch)document.getElementById('zones-search').value='';
+      document.getElementById('zones-bias-filter').value='ALL';
+      for(const id of ['zones-pattern-filter','zones-status-filter','zones-cmp-distance'])
+        document.getElementById(id).value='all';
+      document.getElementById('sfp-new-today').checked=false;
+      sfpZonePageIndex=0;
+      renderZonesTable();
+    }
     function sfpZonePage(n){sfpZonePageIndex+=n;renderZonesTable();}
+    function zoneCode(z){
+      const parts=String(z.pattern||'').trim().split('-');
+      return parts.every(p=>['Rally','Drop','Base'].includes(p)) ? parts.map(p=>p[0]).join('') : String(z.pattern||'').replace(/[^A-Za-z0-9 ]/g,'');
+    }
     function demandFamily(z){
       if(z.bias!=='DEMAND')return '';
       if(/^Drop-(?:Base-)+Rally(?:-Rally)?$/.test(z.pattern))return 'DBR';
@@ -2728,7 +2799,11 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       ]);
       const positivePrice = v => Number.isFinite(Number(v)) && Number(v)>0;
       const priceFor = z => positivePrice(livePrices.get(z.symbol)) ? Number(livePrices.get(z.symbol)) : (positivePrice(z.ltp) ? Number(z.ltp) : NaN);
-      const quoteIsRecent = z => positivePrice(livePrices.get(z.symbol)) || (positivePrice(z.ltp) && z.zonePriceSource==='live_quote_cache' && now-Number(z.quoteTimestamp)<90);
+      const quoteIsRecent = z => !!zoneFreshQuote(z.symbol,now*1000);
+      for(const symbol of zoneDailyQuotes.keys()){
+        const q=zoneFreshQuote(symbol,now*1000);
+        if(q)livePrices.set(symbol,q.close);
+      }
       const priceLabel = z => (quoteIsRecent(z) ? '' : ' · last known price')+(z.historyStale?' · Last saved data':'')+((z.bias==='DEMAND'&&priceFor(z)<Number(z.distal))||(z.bias==='SUPPLY'&&priceFor(z)>Number(z.distal))?' · beyond distal; awaiting close':'');
       const validBand = z => {
         const p=Number(z.proximal), d=Number(z.distal);
@@ -2740,14 +2815,23 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       };
       let filteredZones = rawZonesData.filter(z => validBand(z) && validSide(z) && [0,1].includes(Number(z.testCount)));
 
-      if(document.getElementById("sfp-new-today")?.checked){const today=new Date(Date.now()+19800000).toISOString().slice(0,10);filteredZones=filteredZones.filter(z=>String(z.confirmedDate||z.exitCandleDate||"").slice(0,10)===today);}
-      if (searchVal) {
-        filteredZones = filteredZones.filter(z => z.symbol.toLowerCase().includes(searchVal) || (z.sector && z.sector.toLowerCase().includes(searchVal)));
+      const available=filteredZones.length;
+      const stages=[];
+      const stage=label=>stages.push({label,count:filteredZones.length});
+      if(searchVal){
+        filteredZones=filteredZones.filter(z=>[z.symbol,z.sector].some(v=>String(v||'').toLowerCase().includes(searchVal)));
+        stage('Search');
       }
-
+      const searchCount=filteredZones.length;
+      if(document.getElementById('sfp-new-today')?.checked){
+        const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+        filteredZones=filteredZones.filter(z=>String(z.confirmedDate||z.exitCandleDate||'').slice(0,10)===today);
+        stage('New today');
+      }
       const biasFilter = document.getElementById('zones-bias-filter').value;
       if (biasFilter !== 'ALL') filteredZones = filteredZones.filter(z => z.bias === biasFilter);
 
+      if(biasFilter!=='ALL')stage(biasFilter==='DEMAND'?'Demand only':'Supply only');
       const patternFilter = document.getElementById('zones-pattern-filter').value;
       if (patternFilter==='DBR'||patternFilter==='RBR'){
         filteredZones=filteredZones.filter(z=>demandFamily(z)===patternFilter);
@@ -2757,6 +2841,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         filteredZones = filteredZones.filter(z => [z.pattern, z.continuationPattern].some(p => String(p || '').includes('-Base-')));
       }
 
+      if(patternFilter!=='all')stage(patternFilter==='base'?'Base patterns':'Pattern');
       const statusFilter = document.getElementById('zones-status-filter').value;
       if (statusFilter !== 'all') {
         filteredZones = filteredZones.filter(z => {
@@ -2769,6 +2854,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         });
       }
 
+      if(statusFilter!=='all')stage(statusFilter==='fresh'?'Fresh zones':'Tested zones');
       // CMP-based price-side proximity. The zone boundary nearest the CMP is used.
       const distanceSetting = document.getElementById('zones-cmp-distance').value;
       function cmpDistance(z) {
@@ -2795,7 +2881,17 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         filteredZones = filteredZones.filter(z => cmpDistance(z) <= maxPct);
       }
 
-      if(document.getElementById('sfp-new-first')?.checked && distanceSetting!=='nearest') filteredZones.sort((a,b)=>String(b.exitCandleDate||'').localeCompare(String(a.exitCandleDate||''))||cmpDistance(a)-cmpDistance(b));
+      if(distanceSetting!=='all')stage('Distance');
+      const timeframeName=document.getElementById('tf-btn-'+currentZoneTF)?.textContent||currentZoneTF;
+      const firstEmpty=stages.find(step=>!step.count);
+      document.getElementById('zone-match-count').textContent=[
+        timeframeName+' · '+filteredZones.length+' of '+available+' zones match',
+        ...stages.map(step=>step.label+' '+step.count)
+      ].join('  ·  ');
+      if(document.getElementById('sfp-new-first')?.checked){
+        const recent=z=>String(z.confirmedDate||z.exitCandleDate||'').slice(0,10)+'T'+String(z.exitCandleDate||'').slice(11,19);
+        filteredZones.sort((a,b)=>recent(b).localeCompare(recent(a))||cmpDistance(a)-cmpDistance(b));
+      }
       const filterKey=[currentUniverse,currentZoneTF,searchVal,biasFilter,patternFilter,statusFilter,distanceSetting,!!document.getElementById('sfp-new-today')?.checked,!!document.getElementById('sfp-new-first')?.checked].join('|');
       if(filterKey!==sfpZoneFilterKey){sfpZonePageIndex=0;sfpZoneFilterKey=filterKey;}
       const pages=Math.max(1,Math.ceil(filteredZones.length/100));sfpZonePageIndex=Math.max(0,Math.min(sfpZonePageIndex,pages-1));
@@ -2803,7 +2899,16 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
       const tbody = document.getElementById('zones-tbody');
       if (!filteredZones.length) {
         zcClose();
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:3rem; color:var(--muted);">${zoneScanState?.running ? `Scanning ${zoneScanState.completed}/${zoneScanState.total || '?'} instruments · ${rawZonesData.length ? "No results for these filters yet" : "Waiting for zone results"}` : (rawZonesData.length && !rawZonesData.some(z => priceFor(z)>0) && distanceSetting !== 'all' ? 'Waiting for current market prices · proximity filtering will update automatically' : rawZonesData.length ? 'No zones match these filters. Try All Zones and clear your search.' : 'No zones returned. Check history coverage above.')}</td></tr>`;
+        const pending=zoneScanState?.running;
+        let message=available && firstEmpty ? firstEmpty.label+' leaves no matches'+(pending?' so far.':'.')
+          : pending ? 'Waiting for zone results.'
+          : zoneScanState?.missing ? 'Candle history incomplete. Use Rescan to retry.'
+          : 'No qualifying zones in the available history.';
+        if(pending)message+=' Checking '+zoneScanState.completed+'/'+(zoneScanState.total||'?')+' instruments.';
+        const keep=searchVal && searchCount ? '<button type="button" class="filter-btn" onclick="showAllZones(true)">Keep search · show '+searchCount+' zones</button>' : '';
+        const clear=available ? '<button type="button" class="filter-btn" onclick="showAllZones()">Show all '+available+' zones</button>' : '';
+        tbody.innerHTML='<tr><td colspan="8" style="text-align:center;padding:2.5rem;color:var(--muted)"><div style="margin-bottom:12px"></div>'+keep+' '+clear+'</td></tr>';
+        tbody.querySelector('div').textContent=message;
         return;
       }
 
@@ -2811,7 +2916,7 @@ window.addEventListener('DOMContentLoaded',()=>{miniReset();setInterval(miniRefr
         <tr>
           <td>${sfpStar(z.symbol)}<button type="button" class="stock-link" style="background:none;border:0;font-weight:700;cursor:pointer" data-zc-index="${rawZonesData.indexOf(z)}" onclick="openZoneChart(Number(this.dataset.zcIndex))">${z.symbol}</button>${sfpNewsBadge(z.symbol)}<div style="font-size:0.65rem; color:var(--muted);">${z.sector || ''}</div>${sectorContextHTML(z)}</td>
           <td><span class="${z.bias === 'DEMAND' ? 'badge-demand' : 'badge-supply'} badge">${z.bias}</span></td>
-          <td style="font-weight:700;">${demandFamily(z)?demandFamily(z)+" · ":""}${z.pattern}<small style="display:block;color:var(--muted)">${String(z.confirmedDate||z.exitCandleDate||'').slice(0,10)} ${['15minute','125minute'].includes(currentZoneTF)?String(z.exitCandleDate||'').slice(11,16):''}${String(z.confirmedDate||'').slice(0,10)===new Date(Date.now()+19800000).toISOString().slice(0,10)?' · NEW TODAY':''}</small></td>
+          <td style="font-weight:700;">${zoneCode(z)}<small style="display:block;color:var(--muted)">${String(z.confirmedDate||z.exitCandleDate||'').slice(0,10)} ${['15minute','125minute'].includes(currentZoneTF)?String(z.exitCandleDate||'').slice(11,16):''}${String(z.confirmedDate||'').slice(0,10)===new Date(Date.now()+19800000).toISOString().slice(0,10)?' · NEW TODAY':''}</small></td>
           <td>${priceFor(z)>0 ? '₹'+priceFor(z).toFixed(2) : '—'}<div style="font-size:.65rem">${Number.isFinite(cmpDistance(z)) ? (cmpDistance(z)===0?'Inside zone':cmpDistance(z).toFixed(2)+'% from zone')+priceLabel(z) : 'Price unavailable'}</div></td>
           <td style="font-weight:700; color:${z.bias === 'DEMAND' ? 'var(--green)' : 'var(--red)'};">₹${Number(z.proximal || 0).toFixed(2)}</td>
           <td style="color:var(--strong-text);">₹${Number(z.distal || 0).toFixed(2)}</td>
@@ -3604,8 +3709,103 @@ function strikeDraw(){if(!strikeData)return;const d=strikeData,c=ioEl('strike-ca
 </style>
 <dialog id="zone-chart-dialog" aria-labelledby="zc-title" style="margin:auto;width:min(94vw,850px);max-width:96vw;background:var(--panel);color:var(--strong-text);border:1px solid var(--border);border-radius:14px;padding:14px;max-height:90dvh;overflow:auto">
 <div id="zc-bar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong title="Drag to move · Double-click to restore position" id="zc-title" aria-live="polite" style="flex:1"></strong><select id="zc-picker" aria-label="Switch stock in current zone list" onchange="if(this.value!=='')openZoneChart(Number(this.value))"></select><button class="filter-btn" onclick="zcFit()">Reset</button><button class="filter-btn" onclick="zcExpand()">Expand</button><button class="filter-btn" onclick="document.getElementById('zone-chart-dialog').close()">✕</button></div>
-<div id="zc-info" style="font-size:12px;padding:10px 0"></div><div id="zc-plot" style="height:min(48dvh,390px);position:relative"></div><div id="zc-status" style="font-size:12px;padding-top:8px;color:var(--muted)"></div></dialog>
+<div id="zc-day-state" style="font-size:12px;font-weight:700;margin-top:6px"></div><div id="zc-info" style="font-size:12px;padding:10px 0"></div><div id="zc-plot" style="height:min(48dvh,390px);min-height:180px;position:relative"></div><div id="zc-status" style="font-size:12px;padding-top:8px;color:var(--muted)"></div></dialog>
 <script>
+function zcBarIndex(rows,value){
+ const raw=String(value||'').trim();
+ if(!raw||!rows.length)return -1;
+ const iso=raw.replace(' ','T').replace(/([+-]\d{2})(\d{2})$/,'$1:$2');
+ const ms=Date.parse(iso+(/(?:Z|[+-]\d\d:\d\d)$/i.test(iso)||iso.length===10?'':'+05:30'));
+ if(typeof rows[0].time==='number')return rows.findIndex(r=>r.time===Math.floor(ms/1000));
+ const day=Number.isFinite(ms)?new Date(ms+19800000).toISOString().slice(0,10):raw.slice(0,10);
+ return rows.findIndex(r=>r.time===day);
+}
+function zcReversalBars(rows,z){
+ if(!['Drop-Rally','DR','Rally-Drop','RD'].includes(z.pattern))return null;
+ const exit=zcBarIndex(rows,z.exitCandleDate||z.zoneCandleDate);
+ const entry=z.incomingCandleDate?zcBarIndex(rows,z.incomingCandleDate):exit-1;
+ if(entry<0||exit!==entry+1)throw Error('Both reversal candles are required. Refresh the chart history.');
+ return {entry,exit,legIn:rows[entry],legOut:rows[exit]};
+}
+
+function zcReversalView(rows,z){
+ const pair=zcReversalBars(rows,z);
+ if(!pair)return z;
+ const {legIn,legOut}=pair;
+ const supply=['Rally-Drop','RD'].includes(z.pattern);
+ const proximal=Number(legOut.open), distal=Number(supply?legIn.high:legIn.low);
+ const direction=supply?-1:1;
+ if(![legIn.open,legIn.close,legOut.close,proximal,distal].every(v=>Number.isFinite(Number(v))&&Number(v)>0)
+    || (legIn.open-legIn.close)*direction<=0 || (legOut.close-proximal)*direction<=0
+    || (proximal-distal)*direction<=0)
+   throw Error('Reversal candles do not match. Refresh the chart history.');
+ // Chart-only copy. Keep the scan result, risk and alerts intact.
+ return {...z,proximal,distal,reversalPair:pair};
+}
+function zcBasic(plot,rows,z,color){
+ const canvas=document.createElement('canvas');
+ canvas.style.cssText='display:block;width:100%;height:100%;background:#0c151c';
+ plot.replaceChildren(canvas);
+ const origin=String(z.zoneCandleDate||''),start=Date.parse(origin)/1000;
+ const idx=z.reversalPair?.exit??rows.findIndex(r=>typeof r.time==='number'?r.time===start:r.time===origin.slice(0,10));
+ const prox=Number(z.proximal),dist=Number(z.distal);
+ function draw(){
+  const w=Math.max(240,plot.clientWidth),h=Math.max(140,plot.clientHeight);
+  canvas.width=w*2;canvas.height=h*2;
+  const ctx=canvas.getContext('2d');ctx.scale(2,2);
+  const first=Math.max(0,Math.min(rows.length-85,idx<0?rows.length:idx-6));
+  const bars=rows.slice(first),dx=(w-88)/bars.length;
+  const lo=Math.min(prox,dist,...bars.map(r=>r.low)),hi=Math.max(prox,dist,...bars.map(r=>r.high));
+  const y=v=>16+(hi-v)*(h-48)/(hi-lo||1),x=i=>6+(i+.5)*dx;
+  ctx.font='11px sans-serif';
+  for(let j=0;j<=4;j++){
+   const v=lo+(hi-lo)*j/4;
+   ctx.fillStyle='#23333e';ctx.fillRect(0,y(v),w-78,1);
+   ctx.fillStyle='#b9cbd6';ctx.fillText(v.toFixed(2),w-74,y(v)+4);
+  }
+  const left=idx<0?0:x(idx-first)-dx/2;
+  if(z.reversalPair){
+   const pair=z.reversalPair,top=y(Math.max(pair.legIn.high,pair.legOut.high));
+   ctx.fillStyle='rgba(185,192,202,.20)';
+   ctx.fillRect(x(pair.entry-first)-dx/2,top,2*dx,y(Math.min(pair.legIn.low,pair.legOut.low))-top);
+  }else{
+  ctx.fillStyle=color+'33';ctx.fillRect(left,y(prox),w-80-left,y(dist)-y(prox));
+  ctx.fillStyle=color;
+  for(const v of [prox,dist])ctx.fillRect(left,y(v),w-80-left,1);
+  }
+  for(const [i,r] of bars.entries()){
+   ctx.fillStyle=r.close>=r.open?'#20cf83':'#ff5a65';
+   ctx.fillRect(x(i),y(r.high),1,Math.max(1,y(r.low)-y(r.high)));
+   const bw=Math.max(1,dx*.72);
+   ctx.fillRect(x(i)-bw/2,y(Math.max(r.open,r.close)),bw,Math.max(1,Math.abs(y(r.open)-y(r.close))));
+  }
+  if(rows.length>=20){
+   let ema=rows.slice(0,20).reduce((v,r)=>v+r.close,0)/20;
+   ctx.beginPath();ctx.strokeStyle='#f5b942';ctx.lineWidth=1.5;
+   for(let i=19;i<rows.length;i++){
+    if(i>19)ema+=(rows[i].close-ema)*2/21;
+    if(i>=first)ctx.lineTo(x(i-first),y(ema));
+   }
+   ctx.stroke();
+  }
+  if(z.reversalPair){
+   ctx.fillStyle='#f4f6fa';
+   for(const [v,name] of [[prox,'Proximal'],[dist,'Distal']]){
+    ctx.fillRect(0,y(v),w-78,1);
+    const text=name+' '+v.toFixed(2);
+    const ty=y(v)+(v===Math.max(prox,dist)?-5:13);
+    ctx.fillStyle='#0c151c';ctx.fillRect(w-119,ty-11,119,15);
+    ctx.fillStyle='#f4f6fa';ctx.fillText(text,w-116,ty);
+   }
+  }
+  const label=t=>typeof t==='number'?new Date((t+19800)*1000).toISOString().slice(0,16).replace('T',' '):t;
+  ctx.fillStyle='#b9cbd6';ctx.fillText(label(bars[0].time),6,h-9);
+  ctx.textAlign='right';ctx.fillText(label(bars.at(-1).time),w-6,h-9);
+ }
+ plot._dailyDraw=draw;draw();
+ if(window.ResizeObserver){zcObserver=new ResizeObserver(draw);zcObserver.observe(plot);}
+ zcEl('zc-status').textContent='Basic chart · '+rows.length+' candles'+(idx<0?' · Exact formation unavailable':'');
+}
 let zcChart=null,zcSeries=null,zcObserver=null,zcSeq=0,zcRange=null,zcOverlay=null;
 const zcEl=id=>document.getElementById(id);
 function zcFit(){if(zcChart){zcChart.priceScale('right').applyOptions({autoScale:true});if(zcRange)zcChart.timeScale().setVisibleLogicalRange(zcRange);else zcChart.timeScale().fitContent();}}
@@ -3646,7 +3846,7 @@ zcBar.addEventListener('dblclick',e=>{
  if(e.target.closest('button,select,option'))return;
  zcEndDrag();zcPosition=null;delete zcPopup.dataset.moved;
 });
-new ResizeObserver(zcClamp).observe(zcPopup);
+if(window.ResizeObserver)new ResizeObserver(zcClamp).observe(zcPopup);
 
 function zcKey(z){return JSON.stringify([z.symbol,z.bias,z.proximal,z.distal,z.zoneCandleDate,z.pattern])}
 function zcPlace(){
@@ -3679,18 +3879,110 @@ window.addEventListener('resize',zcPlace);
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog:modal'))zcClose();
 });
-function zcDispose(){zcSeq++;zcRequest?.abort();zcRequest=null;if(zcOverlay)zcOverlay.remove();zcOverlay=null;if(zcObserver)zcObserver.disconnect();if(zcChart)zcChart.remove();zcChart=zcSeries=zcObserver=zcRange=null;}
+let zcTick=null,zcClock=null,zcEMA=null;
+function zcDispose(){zcTick=null;zcEl('zc-plot')._dailyDraw=null;clearInterval(zcClock);zcClock=null;zcEMA=null;zcEl('zc-day-state').textContent='';zcSeq++;zcRequest?.abort();zcRequest=null;if(zcOverlay)zcOverlay.remove();zcOverlay=null;if(zcObserver)zcObserver.disconnect();if(zcChart)zcChart.remove();zcChart=zcSeries=zcObserver=zcRange=null;}
 zcEl('zone-chart-dialog').addEventListener('close',function(){
  if(this.open)return;
  zcEndDrag();zcDispose();zcSelected='';
  document.querySelectorAll('#zones-tbody [data-zc-index][aria-current]').forEach(b=>b.removeAttribute('aria-current'));
 });
-async function openZoneChart(i,sectorZone=null){const z=sectorZone||rawZonesData[i];if(!z)return;zcDispose();const seq=zcSeq,tf=sectorZone?sectorZone.timeframe:currentZoneTF,d=zcEl('zone-chart-dialog'),p=zcEl('zc-plot'),prox=Number(z.proximal),dist=Number(z.distal),color=z.bias==='DEMAND'?'#20cf83':'#ff5a65';zcEl('zc-title').textContent=z.symbol+' · '+(CONFLUENCE_NAMES[tf]||tf);zcEl('zc-info').textContent=z.bias+' · '+z.pattern+' · '+z.status+' | Proximal ₹'+prox.toFixed(2)+' | Distal ₹'+dist.toFixed(2);zcEl('zc-status').textContent='Loading chart candles…';zcSelected=sectorZone?'':zcKey(z);
-if(!d.open)d.show();
+function zcFollowDay(z,rows,plot,color,tf){
+ if(tf!=='day'||typeof zoneFreshQuote!=='function')return;
+ const seq=zcSeq,el=zcEl('zc-day-state');
+ let signature='',wasRunning=false;
+ zcTick=()=>{
+  if(seq!==zcSeq||!zcEl('zone-chart-dialog').open||document.hidden)return;
+  const q=zoneFreshQuote(z.symbol);
+  if(!q){
+   el.style.color='var(--muted)';
+   el.textContent=sfpRegularMarketHours()?'No recent quote · last available candles':wasRunning?'Session closed · awaiting final daily history':'';
+   if(wasRunning&&!sfpRegularMarketHours()){
+    const ist=new Date(Date.now()+19800000);
+    if(ist.getUTCHours()*60+ist.getUTCMinutes()>=932){
+      wasRunning=false;openZoneChart(-1,{...z,timeframe:'day'},true);
+    }
+   }
+   return;
+  }
+  if(q.time<rows.at(-1).time)return;
+  const sig=JSON.stringify(q);
+  if(sig===signature)return;
+  const bar={time:q.time,open:q.open,high:q.high,low:q.low,close:q.close};
+  if(bar.time===rows.at(-1).time)rows[rows.length-1]=bar;else rows.push(bar);
+  const inside=q.close>=Math.min(z.proximal,z.distal)&&q.close<=Math.max(z.proximal,z.distal);
+  const at=new Date(q.asOf*1000+19800000).toISOString().slice(11,19);
+  el.style.color=inside?'var(--green)':'var(--strong-text)';
+  el.textContent='Running · '+bar.time+' · '+at+' IST · ₹'+q.close.toFixed(2)+(inside?' · In Zone (scanner levels)':'');
+  if(zcChart&&zcSeries){
+    zcSeries.update(bar);
+    if(zcEMA && rows.length>=20){
+      let ema=rows.slice(0,20).reduce((v,r)=>v+r.close,0)/20;
+      for(let i=20;i<rows.length;i++)ema+=(rows[i].close-ema)*2/21;
+      zcEMA.update({time:q.time,value:ema});
+      const info=zcEl('zc-info');
+      info.textContent=info.textContent.replace(/EMA 20: [0-9.]+/,'EMA 20: '+ema.toFixed(2));
+    }
+  }else{
+    if(plot._dailyDraw)plot._dailyDraw();
+   else {zcObserver?.disconnect();zcBasic(plot,rows,zcReversalView(rows,z),color);}
+  }
+  signature=sig;wasRunning=true;
+ };
+ zcClock=setInterval(zcTick,5000);zcTick();
+}
+async function openZoneChart(i,sectorZone=null,refresh=false){const z=sectorZone||rawZonesData[i];if(!z)return;zcDispose();const seq=zcSeq,tf=String(sectorZone?sectorZone.timeframe:currentZoneTF).toLowerCase(),d=zcEl('zone-chart-dialog'),p=zcEl('zc-plot');let view=z,prox=Number(z.proximal),dist=Number(z.distal),color=z.bias==='DEMAND'?'#20cf83':'#ff5a65';zcEl('zc-title').textContent=z.symbol+' · '+(CONFLUENCE_NAMES[tf]||tf);const description=z.bias+' · '+z.pattern+' · '+z.status;
+zcEl('zc-info').textContent=description;zcEl('zc-status').textContent='Loading chart candles…';zcSelected=sectorZone?'':zcKey(z);
+p.replaceChildren();
+if(!d.open){if(typeof d.show==='function')d.show();else d.setAttribute('open','');}
 zcSync();d.scrollTop=0;
 const controller=zcRequest=new AbortController();
-const deadline=setTimeout(()=>controller.abort(),20000);
-try{const r=await fetch('/api/zone-chart?'+new URLSearchParams({symbol:z.symbol,tf,universe:currentUniverse}),{cache:'no-store',signal:controller.signal});const data=await r.json();if(seq!==zcSeq||!d.open)return;if(!r.ok||!data.candles?.length)throw Error(data.error||'No historical candles available');if(!window.LightweightCharts)throw Error('Chart library unavailable');if(!Number.isFinite(prox)||!Number.isFinite(dist)||prox<=0||dist<=0||prox===dist)throw Error('Invalid or identical zone boundaries');const rows=data.candles;zcChart=LightweightCharts.createChart(p,{width:p.clientWidth,height:p.clientHeight,layout:{background:{color:'#0c151c'},textColor:'#aabac6'},grid:{vertLines:{color:'#20303a'},horzLines:{color:'#20303a'}},timeScale:{timeVisible:tf.endsWith('minute'),secondsVisible:false},rightPriceScale:{borderColor:'#30414c'}});zcSeries=zcChart.addCandlestickSeries({upColor:'#20cf83',downColor:'#ff5a65',borderVisible:false,priceLineVisible:false,lastValueVisible:false,wickUpColor:'#20cf83',wickDownColor:'#ff5a65',autoscaleInfoProvider:original=>{const a=original();if(a?.priceRange&&prox>0&&dist>0){return {...a,priceRange:{minValue:Math.min(a.priceRange.minValue,prox,dist),maxValue:Math.max(a.priceRange.maxValue,prox,dist)}};}return a;}});zcSeries.setData(rows);if(rows.length>=20){let e=rows.slice(0,20).reduce((sum,r)=>sum+Number(r.close),0)/20;const points=[{time:rows[19].time,value:e}];for(const r of rows.slice(20)){e+=(Number(r.close)-e)*2/21;points.push({time:r.time,value:e});}zcChart.addLineSeries({color:"#f5b942",lineWidth:2,visible:true,priceLineVisible:false,lastValueVisible:true,title:"EMA 20",priceScaleId:"right"}).setData(points);zcEl("zc-info").textContent+=" | EMA 20: "+e.toFixed(2);}else{zcEl("zc-info").textContent+=" | EMA 20: insufficient candles";}for(const [price,title] of [[prox,'Proximal'],[dist,'Distal']])zcSeries.createPriceLine({price,color,lineVisible:false,axisLabelVisible:true,title});const origin=String(z.zoneCandleDate||'');const date=origin.slice(0,10);const stamp=Date.parse(origin.replace(' ','T')+(/(?:Z|[+-]\d\d:\d\d)$/.test(origin)?'':'+05:30'))/1000;const idx=rows.findIndex(c=>typeof c.time==='number'?c.time===stamp:c.time===date);if(idx>=0){const overlay=document.createElement('div');zcOverlay=overlay;Object.assign(overlay.style,{position:'absolute',pointerEvents:'none',zIndex:'5',border:'1px solid '+color,background:color+'22',boxSizing:'border-box'});const label=document.createElement('span');const status=String(z.status||'');label.textContent=/untested|fresh/i.test(status)?'FRESH':/tested/i.test(status)?(/1\s*[x×]/i.test(status)?'TESTED (1×)':status.toUpperCase()):status.toUpperCase();Object.assign(label.style,{position:'absolute',right:'6px',top:'50%',transform:'translateY(-50%)',color:color,fontSize:'11px',fontWeight:'800',whiteSpace:'nowrap',background:'#0c151cdd',padding:'1px 4px',borderRadius:'3px',maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis'});overlay.appendChild(label);p.appendChild(overlay);const draw=()=>{if(seq!==zcSeq||!zcChart||!zcSeries)return;const x=zcChart.timeScale().logicalToCoordinate(idx),y1=zcSeries.priceToCoordinate(prox),y2=zcSeries.priceToCoordinate(dist),right=p.clientWidth-zcChart.priceScale('right').width(),bottom=p.clientHeight-zcChart.timeScale().height();if([x,y1,y2].some(v=>v==null)||x>=right||Math.max(y1,y2)<0||Math.min(y1,y2)>bottom){overlay.style.display='none';}else{const left=Math.max(0,x),top=Math.max(0,Math.min(y1,y2));Object.assign(overlay.style,{display:'block',left:left+'px',top:top+'px',width:Math.max(0,right-left)+'px',height:Math.max(1,Math.min(bottom,Math.max(y1,y2))-top)+'px'});}requestAnimationFrame(draw);};requestAnimationFrame(draw);}else{for(const [price,title] of [[prox,'Proximal'],[dist,'Distal']])zcSeries.createPriceLine({price,color,lineWidth:2,axisLabelVisible:false,title});}zcRange={from:Math.max(-1,Math.min(rows.length-80,idx>=0?idx-8:rows.length-80)),to:rows.length+2};zcFit();zcObserver=new ResizeObserver(()=>{if(zcChart){zcChart.resize(p.clientWidth,p.clientHeight);zcChart.priceScale('right').applyOptions({autoScale:true});}});zcObserver.observe(p);zcEl('zc-status').textContent='Historical candles · '+rows.length+' candles · '+(idx<0?'Exact zone formation candle unavailable; showing boundary lines only':'Zone starts at '+origin);}catch(e){if(seq===zcSeq&&d.open)zcEl('zc-status').textContent=controller.signal.aborted?'Chart timed out. Click the stock to retry.':e.message;}finally{clearTimeout(deadline);if(zcRequest===controller)zcRequest=null;}}
+let plotRows=[],saved=false,ready=false;const deadline=setTimeout(()=>controller.abort(),15000);
+try{const r=await fetch('/api/zone-chart?'+new URLSearchParams({symbol:z.symbol,tf,universe:currentUniverse,refresh:refresh?'1':'0'}),{cache:'no-store',signal:controller.signal});const data=await r.json();if(seq!==zcSeq||!d.open)return;if(!r.ok||!data.candles?.length)throw Error(data.error||'No historical candles available');view=zcReversalView(data.candles,z);
+prox=Number(view.proximal);dist=Number(view.distal);
+zcEl('zc-info').textContent=description+' | Proximal ₹'+prox.toFixed(2)+' | Distal ₹'+dist.toFixed(2)+(view.reversalPair?' · Chart levels only':'');
+if(!Number.isFinite(prox)||!Number.isFinite(dist)||prox<=0||dist<=0||prox===dist)throw Error('Invalid or identical zone boundaries');saved=!!data.saved;
+const rows=plotRows=data.candles;
+if(!window.LightweightCharts){zcBasic(p,rows,view,color);ready=true;return;}
+zcChart=LightweightCharts.createChart(p,{width:p.clientWidth,height:p.clientHeight,layout:{background:{color:'#0c151c'},textColor:'#aabac6'},grid:{vertLines:{color:'#20303a'},horzLines:{color:'#20303a'}},timeScale:{timeVisible:tf.endsWith('minute'),secondsVisible:false},rightPriceScale:{borderColor:'#30414c'}});zcSeries=zcChart.addCandlestickSeries({upColor:'#20cf83',downColor:'#ff5a65',borderVisible:false,priceLineVisible:false,lastValueVisible:false,wickUpColor:'#20cf83',wickDownColor:'#ff5a65',autoscaleInfoProvider:original=>{const a=original();if(a?.priceRange&&prox>0&&dist>0){return {...a,priceRange:{minValue:Math.min(a.priceRange.minValue,prox,dist),maxValue:Math.max(a.priceRange.maxValue,prox,dist)}};}return a;}});zcSeries.setData(rows);if(rows.length>=20){let e=rows.slice(0,20).reduce((sum,r)=>sum+Number(r.close),0)/20;const points=[{time:rows[19].time,value:e}];for(const r of rows.slice(20)){e+=(Number(r.close)-e)*2/21;points.push({time:r.time,value:e});}(zcEMA=zcChart.addLineSeries({color:"#f5b942",lineWidth:2,visible:true,priceLineVisible:false,lastValueVisible:true,title:"EMA 20",priceScaleId:"right"})).setData(points);zcEl("zc-info").textContent+=" | EMA 20: "+e.toFixed(2);}else{zcEl("zc-info").textContent+=" | EMA 20: insufficient candles";}for(const [price,title] of [[prox,'Proximal'],[dist,'Distal']])zcSeries.createPriceLine(view.reversalPair?
+ {price,color:'#f4f6fa',lineVisible:true,lineWidth:1,lineStyle:0,axisLabelVisible:true,title:title+' line'}:
+ {price,color,lineVisible:false,axisLabelVisible:true,title});const origin=String(z.zoneCandleDate||'');const date=origin.slice(0,10);const stamp=Date.parse(origin.replace(' ','T')+(/(?:Z|[+-]\d\d:\d\d)$/.test(origin)?'':'+05:30'))/1000;const idx=view.reversalPair?.exit??rows.findIndex(c=>typeof c.time==='number'?c.time===stamp:c.time===date);if(view.reversalPair){
+ const pair=view.reversalPair,box=document.createElement('div');
+ zcOverlay=box;
+ box.style.cssText='position:absolute;pointer-events:none;z-index:4;background:rgba(185,192,202,.2)';
+ p.appendChild(box);
+ const drawPair=()=>{
+  if(seq!==zcSeq||!zcChart||!zcSeries)return;
+  const ts=zcChart.timeScale(),a=ts.logicalToCoordinate(pair.entry),b=ts.logicalToCoordinate(pair.exit);
+  const hi=zcSeries.priceToCoordinate(Math.max(pair.legIn.high,pair.legOut.high));
+  const lo=zcSeries.priceToCoordinate(Math.min(pair.legIn.low,pair.legOut.low));
+  if([a,b,hi,lo].every(Number.isFinite)){
+   const l=Math.max(0,a-(b-a)/2),r=Math.min(p.clientWidth-zcChart.priceScale('right').width(),b+(b-a)/2);
+   const top=Math.max(0,hi),bottom=Math.min(p.clientHeight-ts.height(),lo);
+   Object.assign(box.style,{display:r>l&&bottom>top?'block':'none',left:l+'px',top:top+'px',width:Math.max(0,r-l)+'px',height:Math.max(0,bottom-top)+'px'});
+  }else box.style.display='none';
+  requestAnimationFrame(drawPair);
+ };
+ requestAnimationFrame(drawPair);
+}else if(idx>=0){const overlay=document.createElement('div');zcOverlay=overlay;Object.assign(overlay.style,{position:'absolute',pointerEvents:'none',zIndex:'5',border:'1px solid '+color,background:color+'22',boxSizing:'border-box'});const label=document.createElement('span');const status=String(z.status||'');label.textContent=/untested|fresh/i.test(status)?'FRESH':/tested/i.test(status)?(/1\s*[x×]/i.test(status)?'TESTED (1×)':status.toUpperCase()):status.toUpperCase();Object.assign(label.style,{position:'absolute',right:'6px',top:'50%',transform:'translateY(-50%)',color:color,fontSize:'11px',fontWeight:'800',whiteSpace:'nowrap',background:'#0c151cdd',padding:'1px 4px',borderRadius:'3px',maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis'});overlay.appendChild(label);p.appendChild(overlay);const draw=()=>{if(seq!==zcSeq||!zcChart||!zcSeries)return;const x=zcChart.timeScale().logicalToCoordinate(idx),y1=zcSeries.priceToCoordinate(prox),y2=zcSeries.priceToCoordinate(dist),right=p.clientWidth-zcChart.priceScale('right').width(),bottom=p.clientHeight-zcChart.timeScale().height();if([x,y1,y2].some(v=>v==null)||x>=right||Math.max(y1,y2)<0||Math.min(y1,y2)>bottom){overlay.style.display='none';}else{const left=Math.max(0,x),top=Math.max(0,Math.min(y1,y2));Object.assign(overlay.style,{display:'block',left:left+'px',top:top+'px',width:Math.max(0,right-left)+'px',height:Math.max(1,Math.min(bottom,Math.max(y1,y2))-top)+'px'});}requestAnimationFrame(draw);};requestAnimationFrame(draw);}else{for(const [price,title] of [[prox,'Proximal'],[dist,'Distal']])zcSeries.createPriceLine({price,color,lineWidth:2,axisLabelVisible:false,title});}zcRange={from:Math.max(-1,Math.min(rows.length-80,idx>=0?idx-8:rows.length-80)),to:rows.length+2};zcFit();zcObserver=new ResizeObserver(()=>{if(zcChart){zcChart.resize(p.clientWidth,p.clientHeight);zcChart.priceScale('right').applyOptions({autoScale:true});}});zcObserver.observe(p);zcEl('zc-status').textContent='Historical candles · '+rows.length+' candles · '+(idx<0?'Exact zone formation candle unavailable; showing boundary lines only':'Zone starts at '+origin);ready=true;}catch(e){
+ if(seq!==zcSeq||!d.open)return;
+ if(plotRows.length){
+   zcDispose();zcBasic(p,plotRows,view,color);zcFollowDay(z,plotRows,p,color,tf);
+   if(saved)zcEl('zc-status').textContent+=' · Saved history';
+   return;
+ }
+ const status=zcEl('zc-status');
+ status.textContent=controller.signal.aborted?'Chart request timed out. ':e.name==='SyntaxError'?'Chart feed unavailable. ':e.message+' ';
+ const retry=document.createElement('button');retry.className='filter-btn';retry.textContent='Retry';
+ retry.onclick=()=>openZoneChart(i,{...z,timeframe:tf});status.appendChild(retry);
+}finally{
+ if(ready&&seq===zcSeq&&d.open)zcFollowDay(z,plotRows,p,color,tf);
+ if(seq===zcSeq&&saved&&d.open){
+  const st=zcEl('zc-status');st.textContent+=' · Saved history ';
+  const btn=document.createElement('button');btn.className='filter-btn';btn.textContent='Refresh';
+  btn.onclick=()=>openZoneChart(i,{...z,timeframe:tf},true);st.appendChild(btn);
+ }
+ clearTimeout(deadline);if(zcRequest===controller)zcRequest=null;
+}}
 </script>
 <style id="sfp-responsive-final">
 @media(max-width:1180px){

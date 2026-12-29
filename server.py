@@ -1436,6 +1436,32 @@ def _attach_quote_oi(rows):
         return enriched
     return rows
 
+def _zone_today_quote(q, now=None):
+    """Return only same-session OHLC. Never use the previous close as today's close."""
+    try:
+        ist = pytz.timezone('Asia/Kolkata')
+        now = now or datetime.now(ist)
+        if now.weekday() >= 5 or (now.hour, now.minute) < (9,15):
+            return None
+        value = q.get('last_trade_time') or q.get('timestamp')
+        if not value: return None
+        if str(value).replace('.', '', 1).isdigit():
+            stamp = float(value)
+            dt = datetime.fromtimestamp(stamp/1000 if stamp > 1e11 else stamp, ist)
+        else:
+            dt = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+            dt = ist.localize(dt) if dt.tzinfo is None else dt.astimezone(ist)
+        if dt.date()!=now.date() or not (555<=dt.hour*60+dt.minute<=930) or dt>now+timedelta(seconds=30):
+            return None
+        ohlc = q.get('ohlc') or {}
+        o,h,l,c = map(float,(ohlc.get('open'),ohlc.get('high'),ohlc.get('low'),q.get('last_price')))
+        if not all(math.isfinite(v) and v>0 for v in (o,h,l,c)) or not l<=o<=h:
+            return None
+        return dict(time=dt.date().isoformat(),open=o,high=max(h,c),low=min(l,c),close=c,asOf=int(dt.timestamp()))
+    except (TypeError,ValueError,OverflowError,OSError,AttributeError):
+        return None
+
+
 def _fetch_equity_quotes(univ_type="FO", *, instruments=None):
     global QUOTE_CACHE
     if not UPSTOX_ACCESS_TOKEN or UPSTOX_ACCESS_TOKEN == "YOUR_NEW_TOKEN_HERE":
@@ -1521,7 +1547,7 @@ def _fetch_equity_quotes(univ_type="FO", *, instruments=None):
                 sparkline_points = generate_sparkline_data(ltp, price_pct)
 
                 chunk_results.append({
-                    "_instrument": isin_raw, "symbol": sym, "name": item["name"], "sector": item.get("sector", "NIFTY 500"),
+                    "_instrument": isin_raw, "dayQuote": _zone_today_quote(q), "symbol": sym, "name": item["name"], "sector": item.get("sector", "NIFTY 500"),
                     "ltp": ltp, "pricePct": price_pct, "openPrice": open_p, "volume": volume, "volMultiplier": round(vol_spike, 2),
                     "oi": oi_info.get("oi"), "prevOi": oi_info.get("prevOi"),
                     "oiContract": oi_info.get("oiContract"), "oiExpiry": oi_info.get("oiExpiry"), "prevOiSource": oi_info.get("prevOiSource"),
@@ -2114,9 +2140,25 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
     for z in unique.values():
         key = (z['bias'], z.get('exitCandleDate'), z['proximal'], z['distal'])
         kept.setdefault(key, z)
+    # Classify strength only after the original scan and deduplication.
+    exit_positions = {str(row[0]): i for i, row in enumerate(candles)} if kept else {}
     for z in kept.values():
         if z.get('baseCandles') in (1, 2):
             parts = z['pattern'].split('-')
+            # RBRR / RBBRR and DBDD / DBBDD only. A merged exit already
+            # contains two candles and must not consume another one.
+            if (parts[0] == parts[-1] and not z.get('followupConfirmed')
+                    and z.get('exitCandles') == 1):
+                first = exit_positions[z['exitCandleDate']]
+                second = m[first + 1] if first + 1 < len(m) else None
+                if second and has_strong_exit_confirmation(candles, first, z['bias']):
+                    base_rows = m[first - z['baseCandles']:first]
+                    clear = (second['l'] > max(max(b['o'], b['c']) for b in base_rows)
+                             if z['bias'] == 'DEMAND' else
+                             second['h'] < min(min(b['o'], b['c']) for b in base_rows))
+                    if clear:
+                        z.update(followupConfirmed=True, exitCandles=2,
+                                 exitCandleDate=str(candles[first + 1][0]))
             z['pattern'] = '-'.join([parts[0]] + ['Base'] * z['baseCandles'] + [parts[-1]])
             if z.get('followupConfirmed'):
                 z['continuationPattern'] = z['pattern'] + '-' + parts[-1]
@@ -5613,7 +5655,7 @@ def ticker_bar():
                     prev_close = float(q.get("prev_close") or (ltp - net_change))
                     price_pct = round(((ltp - prev_close) / prev_close) * 100, 2) if prev_close > 0 else 0.0
                     ticker_results.append({
-                        "symbol": idx["symbol"], "price": f"{ltp:,.2f}",
+                        "symbol": idx["symbol"], "dayQuote": _zone_today_quote(q), "price": f"{ltp:,.2f}",
                         "change": f"{net_change:+,.2f} ({price_pct:+.2f}%)", "isPositive": net_change >= 0
                     })
     except Exception:
@@ -6212,7 +6254,17 @@ def _mini_load(key, unit):
     error = ''
     try:
         before_open = now.weekday()>=5 or (now.hour,now.minute)<(9,15)
-        live=[] if before_open else _mini_fetch(key)
+        live=[]
+        if not before_open:
+            try:
+                live=_mini_fetch(key)
+            except Exception as exc:
+                if str(exc) in ('Feed HTTP 401','Feed HTTP 403','Feed HTTP 429','Market token missing'): raise
+                # Dated history can still work while the intraday endpoint is down.
+                end=today
+                rows=_mini_latest(old+_mini_fetch(key,today-timedelta(days=7),end),today)
+                error='Intraday unavailable' if rows else 'No candles returned'
+                return
         rows=_mini_latest(old+(history if hist_day==today else [])+live,today)
         if not live and not before_open:
             # Some sessions become available in dated history before intraday.
@@ -6262,8 +6314,36 @@ def zone_chart():
     key = next((x['isin'] for x in list(universe)+MARKET_INDICES if x['symbol'].upper()==symbol), None)
     key = key or next((_sector_instrument(k) for k in SECTOR_ZONE_KEYS if k.upper()==symbol),None)
     if not key: return jsonify(error='Instrument mapping unavailable'), 404
+    # The chart can display the same local candles as the scan without
+    # waiting behind another symbol's history refresh.
+    saved = False
+    history = None
+    if request.args.get('refresh')!='1' and tf in ('day','week','month','quarter','halfyear'):
+        source='month' if tf in ('quarter','halfyear') else tf
+        ck=f'{key}_{source}_4y_v1'
+        with CANDLE_CACHE_LOCK:
+            entry=CANDLE_CACHE.get(ck) or {}
+        cached=entry.get('candles')
+        stamp=entry.get('ts',0)
+        if not cached:
+            cached,updated=_market_cache_read('candles',ck)
+            stamp=_zone_epoch(updated)
+        if cached:
+            history=aggregate_candles(cached,tf) if source!=tf else cached
+            saved=not _zone_snapshot_fresh(source,stamp)
+            if tf=='day' and saved and (datetime.now(_ZONE_IST).hour*60+datetime.now(_ZONE_IST).minute)>=932:
+                # Request the final daily bar after the session, keeping saved history on failure.
+                try:
+                    updated_rows=fetch_historical_candles(key,tf)
+                    if updated_rows and _sfp_history_has_latest_daily(updated_rows):
+                        history,saved=updated_rows,False
+                except Exception:
+                    app.logger.warning('Daily chart refresh unavailable for %s',symbol)
+    if not history:
+        history=fetch_historical_candles(key,tf)
+        saved=False
     rows = {}
-    for c in fetch_historical_candles(key, tf) or []:
+    for c in history or []:
         try:
             stamp = pd.Timestamp(c[0])
             stamp = stamp.tz_localize('Asia/Kolkata') if stamp.tzinfo is None else stamp.tz_convert('Asia/Kolkata')
@@ -6272,7 +6352,7 @@ def zone_chart():
             if not all(float("-inf") < v < float("inf") and v>0 for v in (o,h,l,cl)): continue
             rows[t] = dict(time=t,open=o,high=h,low=l,close=cl)
         except (ValueError, TypeError, IndexError, OverflowError): continue
-    return jsonify(candles=[rows[t] for t in sorted(rows)])
+    return jsonify(candles=[rows[t] for t in sorted(rows)],saved=saved)
 
 @app.route('/api/mover-mini-charts')
 def mover_mini_charts():
@@ -6282,6 +6362,8 @@ def mover_mini_charts():
     symbols = list(dict.fromkeys(request.args.get('symbols','').upper().split(',')))[:40]
     _, universe = get_active_universe_list(request.args.get("universe","FO"))
     mapping = {str(x['symbol']).upper():x['isin'] for x in universe}
+    for idx in MARKET_INDICES:
+        mapping.setdefault(str(idx['symbol']).upper(),idx['isin'])
     _mini_stream_ensure([mapping[s] for s in symbols if s in mapping])
     out = {}
     now = time.time()

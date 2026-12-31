@@ -6,6 +6,7 @@ import json
 import hmac
 import hashlib
 import calendar
+import zone_sessions as zs
 from flask import abort
 from pathlib import Path
 import time
@@ -1678,7 +1679,7 @@ def aggregate_candles(candles, timeframe):
             buckets.setdefault(key, []).append((stamp, c))
         except (ValueError, TypeError, IndexError):
             continue
-    today = datetime.now(pytz.timezone('Asia/Kolkata')).date()
+    closed_through = zs.expected(datetime.now(_ZONE_IST),timeframe)
     rows = []
     for (year, start_month), entries in sorted(buckets.items()):
         entries.sort(key=lambda pair: pair[0].date())
@@ -1686,8 +1687,7 @@ def aggregate_candles(candles, timeframe):
         if len(distinct_months) != period_months or distinct_months != set(range(start_month, start_month + period_months)):
             continue
         # Do not build a higher-timeframe candle from the still-forming month.
-        last_month = start_month + period_months - 1
-        if year == today.year and start_month <= today.month <= last_month:
+        if zs.last(date(year,start_month,1),timeframe) > closed_through:
             continue
         cs = [c for _, c in entries]
         rows.append([cs[0][0], float(cs[0][1]), max(float(c[2]) for c in cs),
@@ -1746,46 +1746,12 @@ def scan_four_institutional_zones(candles, current_ltp, symbol, tf, max_dist_pct
     candles = valid_rows
     if len(candles) < 2:
         return zones
-    # Daily candle is confirmed only after the regular NSE cash session closes.
-    # Historical API can include a partial today's candle during market hours.
-    if tf == 'day':
-        now_ist = datetime.now(pytz.timezone('Asia/Kolkata'))
-        today = now_ist.date()
-        if now_ist.time() < datetime.strptime('15:30', '%H:%M').time():
-            candles = [c for c in candles if candle_stamps[str(c[0])].date() < today]
-
-    # A forming monthly candle is not a confirmed leg-in, base, or leg-out.
-    # Derived quarterly/half-yearly candles are already restricted to completed periods.
-    if tf == 'month':
-        now_ist = datetime.now(pytz.timezone('Asia/Kolkata'))
-        completed = []
-        for candle in candles:
-            stamp = candle_stamps[str(candle[0])]
-            if pd.isna(stamp):
-                continue
-            if (int(stamp.year), int(stamp.month)) < (now_ist.year, now_ist.month):
-                completed.append(candle)
-        candles = completed
-        if len(candles) < 3:
-            return zones
-
-    # Completed weekly candles only for confirmed patterns; incomplete current week
-    # must not be used to confirm or invalidate zones.
-    if tf == 'week':
-        today_ist = datetime.now(pytz.timezone('Asia/Kolkata')).date()
-        monday = today_ist - timedelta(days=today_ist.weekday())
-        completed = []
-        for candle in candles:
-            stamp = candle_stamps[str(candle[0])]
-            if pd.isna(stamp):
-                continue
-            # Upstox weekly stamps normally identify the beginning of the week.
-            # Exclude only timestamps in the currently forming week.
-            if stamp.date() < monday or (monday <= stamp.date() <= today_ist and (today_ist.weekday() >= 5 or (today_ist.weekday() == 4 and datetime.now(pytz.timezone('Asia/Kolkata')).hour * 60 + datetime.now(pytz.timezone('Asia/Kolkata')).minute >= 930))):
-                completed.append(candle)
-        candles = completed
-        if len(candles) < 2:
-            return zones
+    # Chart tails are independent. Even when history includes the open period,
+    # it cannot create, test or invalidate a confirmed scanner zone.
+    if tf in _ZONE_LONG_TFS:
+        closed_through = zs.expected(datetime.now(_ZONE_IST),tf)
+        candles = [c for c in candles if candle_stamps[str(c[0])].date() <= closed_through]
+        if len(candles)<2: return zones
 
     if tf in ('15minute', '125minute'):
         candles = completed_zone_intraday(candles, int(tf[:-6]))
@@ -2178,23 +2144,11 @@ _ZONE_IST = pytz.timezone('Asia/Kolkata')
 _ZONE_LONG_TFS = frozenset(('day','week','month','quarter','halfyear','year'))
 def _zone_period_marker(tf, stamp):
     now = datetime.fromtimestamp(float(stamp), _ZONE_IST)
-    today = now.date()
-    closed = (now.hour, now.minute) >= (15,32)
-    if tf == 'day':
-        day = today if closed else today-timedelta(days=1)
-        while day.weekday() >= 5:
-            day -= timedelta(days=1)
-        return day.isoformat()+(':early' if day==today and (now.hour,now.minute)<(16,0) else ':settled')
-    if tf == 'week':
-        monday = today-timedelta(days=today.weekday())
-        if not (today.weekday() >= 5 or (today.weekday()==4 and closed)):
-            monday -= timedelta(days=7)
-        return monday.isoformat()+(':early' if today.weekday()==4 and closed and (now.hour,now.minute)<(16,0) else ':settled')
-    period = {'month':1,'quarter':3,'halfyear':6,'year':12}.get(tf)
-    if period:
-        month_number = today.year*12+today.month-1
-        return str((month_number//period)*period-period)
-    return None
+    if tf not in _ZONE_LONG_TFS: return None
+    end = zs.expected(now,tf)
+    early = end == now.date() and (now.hour,now.minute)<(16,0)
+    return end.isoformat()+(':early' if early else ':settled')
+
 
 def _zone_snapshot_fresh(tf, stamp, now=None):
     now = time.time() if now is None else now
@@ -2207,9 +2161,8 @@ def _zone_snapshot_fresh(tf, stamp, now=None):
         def slot(t):
             d=datetime.fromtimestamp(t,_ZONE_IST)
             day=d.date(); elapsed=d.hour*60+d.minute-555-2
-            if d.weekday()>=5 or elapsed<0:
-                day-=timedelta(days=1)
-                while day.weekday()>=5: day-=timedelta(days=1)
+            if not zs.session(day) or elapsed<0:
+                day=zs.previous(day-timedelta(days=1))
                 elapsed=375
             return (day,max(0,min(375,elapsed))//minutes)
         return slot(stamp)==slot(now) and now-stamp<72*3600
@@ -2403,7 +2356,7 @@ def fetch_zone_intraday(instrument_key, interval):
             raw = list({str(c[0]):c for c in raw}.values())
             now_ist=datetime.now(_ZONE_IST)
             elapsed=now_ist.hour*60+now_ist.minute-555
-            if now_ist.weekday()<5 and elapsed>=0:
+            if zs.session(now_ist.date()) and elapsed>=0:
                 # Allow ~2 minutes for the provider to publish a newly closed bar.
                 expected=min(375,max(0,elapsed-2))//unit*unit-unit
                 if expected>=0:
@@ -2433,11 +2386,79 @@ def fetch_zone_intraday(instrument_key, interval):
 
 def _sfp_history_has_latest_daily(rows, now=None):
     now = now or datetime.now(_ZONE_IST)
-    expected = now.date() if (now.hour,now.minute)>=(15,32) else now.date()-timedelta(days=1)
-    while expected.weekday()>=5: expected-=timedelta(days=1)
+    return _zone_has_period(rows, 'day', now)
+
+
+def _zone_has_period(rows, tf, now=None):
+    expected = zs.expected(now or datetime.now(_ZONE_IST),tf)
+    start = zs.first(expected,tf).isoformat()
+    end = expected.isoformat()
+    for r in reversed(rows or []):
+        try:
+            if len(r)>=6 and start <= str(r[0])[:10] <= end:
+                zs.prices(r)
+                return True
+        except (ValueError,TypeError,IndexError,OverflowError):
+            continue
+    return False
+
+
+# One bounded V3 request covers the scanner's four-year day/week/month window.
+# A feed failure never turns an old daily row into a verified close.
+_ZONE_FEED_LOCK=threading.Lock()
+_ZONE_FEED_UNTIL=0.0
+_ZONE_FEED_STATUS=''
+_ZONE_FEED_NEXT=0.0
+
+def _zone_v3_rows(path):
+    global _ZONE_FEED_UNTIL,_ZONE_FEED_STATUS,_ZONE_FEED_NEXT
+    with _ZONE_FEED_LOCK:
+        now=time.monotonic()
+        if now<_ZONE_FEED_UNTIL: return None,_ZONE_FEED_STATUS
+        due=max(now,_ZONE_FEED_NEXT)
+        _ZONE_FEED_NEXT=due+0.18
+    if due>now: time.sleep(due-now)
+    headers={'Accept':'application/json','Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN}
     try:
-        return bool(rows) and max(pd.Timestamp(r[0]).date() for r in rows if len(r)>=6)>=expected
-    except (ValueError,TypeError,IndexError): return False
+        with HISTORY_API_SLOTS:
+            if time.monotonic()<_ZONE_FEED_UNTIL: return None,_ZONE_FEED_STATUS
+            response=HTTP_SESSION.get('https://api.upstox.com/v3/historical-candle/'+path,
+                                      headers=headers,timeout=(3,7))
+        if response.status_code==200:
+            rows=(response.json().get('data') or {}).get('candles')
+            if isinstance(rows,list): return rows,''
+            return None,'Invalid history response'
+        code=response.status_code
+        reason={401:'Upstox 401 · check access token',403:'Upstox 403 · history access denied',
+                429:'Upstox 429 · history rate limit'}.get(code,'History HTTP '+str(code))
+        if code in (401,429):
+            try: delay=int(response.headers.get('Retry-After',60))
+            except (ValueError,TypeError): delay=60
+            with _ZONE_FEED_LOCK:
+                _ZONE_FEED_UNTIL=time.monotonic()+max(30,delay)
+                _ZONE_FEED_STATUS=reason
+        app.logger.warning('D&S history: %s',reason)
+        return None,reason
+    except (requests.RequestException,ValueError,TypeError,AttributeError) as exc:
+        app.logger.warning('D&S history request failed: %s',type(exc).__name__)
+        return None,'History request failed · '+type(exc).__name__
+
+
+def _zone_long_download(instrument,tf,begin,end,now):
+    encoded=urllib.parse.quote(instrument,safe='')
+    unit={'day':'days','week':'weeks','month':'months'}[tf]
+    rows,error=_zone_v3_rows(f'{encoded}/{unit}/1/{end}/{begin}')
+    if rows is None: return [],error
+    rows=_period_rows(rows,tf)
+    if _zone_has_period(rows,tf,now): return rows,''
+    if tf=='day' and zs.session(end) and zs.expected(now,'day')==end:
+        # The history endpoint may lag the session endpoint after the close.
+        # Never synthesize a close from a quote or from a partial minute series.
+        latest,error=_zone_v3_rows(f'intraday/{encoded}/days/1')
+        final=[r for r in _period_rows(latest or [],'day') if str(r[0])[:10]==end.isoformat()]
+        if final and rows: return _period_rows(rows+final,'day'),''
+        if error: return rows,error
+    return rows,'Awaiting '+zs.expected(now,tf).isoformat()+' close'
 
 
 def fetch_historical_candles(instrument_key, interval):
@@ -2461,6 +2482,7 @@ def fetch_historical_candles(instrument_key, interval):
     with lock:
         raw = memory_get(raw_key)
         refresh_failed = False
+        feed_issue=''
         if raw is None:
             stored, updated_at = _read_stored_candles(raw_key)
             fresh = bool(stored) and updated_at is not None and (_zone_snapshot_fresh(api_interval,_zone_epoch(updated_at)) if api_interval in _ZONE_LONG_TFS else time.time()-_zone_epoch(updated_at) < HISTORY_CACHE_SECONDS)
@@ -2471,72 +2493,96 @@ def fetch_historical_candles(instrument_key, interval):
                 history_started=time.time()
                 today = datetime.fromtimestamp(history_started,_ZONE_IST).date()
                 oldest = today - timedelta(days=1461)
-                windows = []
-                if stored:
-                    try:
-                        last_date = max(date.fromisoformat(str(c[0])[:10]) for c in stored if isinstance(c, (list, tuple)) and len(c)>=6)
-                        begin = max(oldest, last_date-timedelta(days=45))
-                    except (ValueError, TypeError):
-                        begin = max(oldest, today-timedelta(days=65))
-                    if api_interval == 'day':
-                        end_date=today
-                        while end_date>=begin:
-                            window_start=max(begin,end_date-timedelta(days=364))
-                            windows.append((window_start,end_date))
-                            end_date=window_start-timedelta(days=1)
-                    else:
-                        windows = [(begin,today)]
-                elif api_interval in ('week', 'month'):
-                    # Upstox V2 weekly/monthly supports a ten-year request window.
-                    windows = [(oldest, today)]
-                else:
-                    end_date = today
-                    while end_date >= oldest:
-                        begin = max(oldest,end_date-timedelta(days=364))
-                        windows.append((begin,end_date))
-                        end_date = begin-timedelta(days=1)
-                headers = {'Accept':'application/json','Authorization':f'Bearer {UPSTOX_ACCESS_TOKEN}'}
-                downloaded=[]
-                errors=0
-                for begin,end_date in windows:
-                    url = (f'https://api.upstox.com/v2/historical-candle/'
-                           f'{urllib.parse.quote(instrument_key,safe="")}/{api_interval}/'
-                           f'{end_date:%Y-%m-%d}/{begin:%Y-%m-%d}')
-                    chunk=None
-                    for attempt in range(3):
+                checked_at=datetime.fromtimestamp(history_started,_ZONE_IST)
+                if api_interval in ('day','week','month'):
+                    begin=oldest
+                    if stored:
                         try:
-                            with HISTORY_API_SLOTS:
-                                response=HTTP_SESSION.get(url,headers=headers,timeout=(5,12))
-                            if response.status_code==200:
-                                chunk=(response.json().get('data') or {}).get('candles')
-                                break
-                            print(f'Historical {api_interval} HTTP {response.status_code} for {instrument_key}')
-                            if response.status_code not in (429,500,502,503,504):
-                                break
-                        except requests.RequestException as exc:
-                            if attempt==2: print('Historical request:',type(exc).__name__)
-                        if attempt<2: time.sleep(0.8*(2**attempt)+random.uniform(0,0.4))
-                    if chunk is None: errors+=1
-                    else: downloaded.extend(chunk)
+                            last_date=max(date.fromisoformat(str(c[0])[:10]) for c in stored if len(c)>=6)
+                            begin=max(oldest,min(today,last_date)-timedelta(days=45))
+                        except (ValueError,TypeError,IndexError):
+                            pass
+                    downloaded,feed_issue=_zone_long_download(instrument_key,api_interval,begin,today,checked_at)
+                    errors=int(not downloaded and bool(feed_issue))
+                else:
+                    windows = []
+                    if stored:
+                        try:
+                            last_date = max(date.fromisoformat(str(c[0])[:10]) for c in stored if isinstance(c, (list, tuple)) and len(c)>=6)
+                            begin = max(oldest, last_date-timedelta(days=45))
+                        except (ValueError, TypeError):
+                            begin = max(oldest, today-timedelta(days=65))
+                        if api_interval == 'day':
+                            end_date=today
+                            while end_date>=begin:
+                                window_start=max(begin,end_date-timedelta(days=364))
+                                windows.append((window_start,end_date))
+                                end_date=window_start-timedelta(days=1)
+                        else:
+                            windows = [(begin,today)]
+                    elif api_interval in ('week', 'month'):
+                        # Upstox V2 weekly/monthly supports a ten-year request window.
+                        windows = [(oldest, today)]
+                    else:
+                        end_date = today
+                        while end_date >= oldest:
+                            begin = max(oldest,end_date-timedelta(days=364))
+                            windows.append((begin,end_date))
+                            end_date = begin-timedelta(days=1)
+                    headers = {'Accept':'application/json','Authorization':f'Bearer {UPSTOX_ACCESS_TOKEN}'}
+                    downloaded=[]
+                    errors=0
+                    for begin,end_date in windows:
+                        url = (f'https://api.upstox.com/v2/historical-candle/'
+                               f'{urllib.parse.quote(instrument_key,safe="")}/{api_interval}/'
+                               f'{end_date:%Y-%m-%d}/{begin:%Y-%m-%d}')
+                        chunk=None
+                        for attempt in range(3):
+                            try:
+                                with HISTORY_API_SLOTS:
+                                    response=HTTP_SESSION.get(url,headers=headers,timeout=(5,12))
+                                if response.status_code==200:
+                                    chunk=(response.json().get('data') or {}).get('candles')
+                                    break
+                                print(f'Historical {api_interval} HTTP {response.status_code} for {instrument_key}')
+                                if response.status_code not in (429,500,502,503,504):
+                                    break
+                            except requests.RequestException as exc:
+                                if attempt==2: print('Historical request:',type(exc).__name__)
+                            if attempt<2: time.sleep(0.8*(2**attempt)+random.uniform(0,0.4))
+                        if chunk is None: errors+=1
+                        else: downloaded.extend(chunk)
                 if errors==0:
-                    by_stamp={str(c[0]):c for c in (stored or []) if isinstance(c, (list, tuple)) and len(c)>=6}
-                    by_stamp.update({str(c[0]):c for c in downloaded if isinstance(c, (list, tuple)) and len(c)>=6})
+                    # Prefer the refreshed candle if v2 and v3 use different
+                    # timestamp spellings for the same session or period.
+                    combined=(stored or [])+downloaded
+                    if api_interval in ('day','week','month'):
+                        combined=_period_rows(combined,api_interval)
+                    by_stamp={str(c[0]):c for c in combined if isinstance(c, (list, tuple)) and len(c)>=6}
                     raw=[by_stamp[k] for k in sorted(by_stamp) if k[:10]>=oldest.isoformat()]
-                    if api_interval=='day' and not _sfp_history_has_latest_daily(raw): refresh_failed=True
+                    if api_interval in ('day','week','month'):
+                        # A pre-close row saved earlier is not proof of a new final bar.
+                        checked_at=datetime.fromtimestamp(history_started,_ZONE_IST)
+                        if not _zone_has_period(downloaded,api_interval,checked_at):
+                            refresh_failed=True
+                            if not updated_at or not _zone_snapshot_fresh(api_interval,_zone_epoch(updated_at),history_started):
+                                cutoff=zs.first(zs.expected(checked_at,api_interval),api_interval).isoformat()
+                                raw=[c for c in raw if str(c[0])[:10]<cutoff]
                     if raw and not refresh_failed: _save_stored_candles(raw_key,raw,updated_at=datetime.fromtimestamp(history_started,timezone.utc).replace(tzinfo=None))
                 else:
                     refresh_failed = True
                     raw=stored if stored is not None else []
-                    print(f'Historical refresh incomplete {instrument_key}/{api_interval}: {errors}/{len(windows)} windows failed')
+                    # Keep the stored series for a visibly marked saved result.
+                    # No broker payloads or credentials are returned to the UI.
             valid = bool(raw) and not refresh_failed
             CANDLE_CACHE.put(raw_key, {'candles':raw,
                 'ts':(_zone_epoch(updated_at) if fresh else history_started) if valid else 0,
-                'retry_after':0 if valid else time.time()+60})
+                'retry_after':0 if valid else time.time()+60,'feed_issue':feed_issue})
         if interval==api_interval: return raw
         derived=aggregate_candles(raw,interval)
         with CANDLE_CACHE_LOCK:
             raw_entry=CANDLE_CACHE.metadata(raw_key)
-            CANDLE_CACHE.put(derived_key, {'candles':derived,'ts':raw_entry.get('ts',0),'retry_after':raw_entry.get('retry_after',0)})
+            CANDLE_CACHE.put(derived_key, {'candles':derived,'ts':raw_entry.get('ts',0),'retry_after':raw_entry.get('retry_after',0),'feed_issue':raw_entry.get('feed_issue','')})
         return derived
 
 # ================= DOMAIN-FREE GMAIL SMTP OTP DELIVERY =================
@@ -4229,9 +4275,12 @@ ZONE_JOBS_LOCK = threading.RLock()
 ZONE_JOB_TTL = 600
 # Scans run before the user clicks; requests serve stored results immediately.
 # Prewarm is opt-in on local Windows, so it does not spawn per Gunicorn worker.
-PRECOMPUTE_UNIVERSES = tuple(x.strip().upper() for x in os.getenv('SFP_PRECOMPUTE_UNIVERSES', 'FO').split(',') if x.strip())
+ZONE_SEGMENTS = ('FO','NIFTY500','MIDCAP','SMALLCAP','TOTALMARKET')
+PRECOMPUTE_UNIVERSES = tuple(dict.fromkeys(x.strip().upper() for x in
+    os.getenv('SFP_PRECOMPUTE_UNIVERSES', ','.join(ZONE_SEGMENTS)).split(',')
+    if x.strip().upper() in ZONE_SEGMENTS))
 PRECOMPUTE_TIMEFRAMES = ('15minute', '125minute', 'day', 'week', 'month', 'quarter', 'halfyear')
-PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '900'))
+PRECOMPUTE_REFRESH_SECONDS = int(os.getenv('SFP_PRECOMPUTE_REFRESH_SECONDS', '180'))
 PRECOMPUTE_STOP = threading.Event()
 PRECOMPUTE_THREAD = None
 
@@ -4327,7 +4376,51 @@ def zone_universe(items):
             result.append(dict(idx, sector='Indices'))
     return result
 
-def _begin_zone_job(univ_key, tf, target_universe, force=False):
+def _segment_preview(name,tf,items,shared,allow_reuse):
+    """Caller holds ZONE_JOBS_LOCK. Only match the same symbol AND exchange instrument.
+    Previews are response-only. Never insert an incomplete segment into ZONE_CACHE.
+    """
+    wanted={r['symbol']:r for r in items}
+    best={}
+    # On restart the warm F&O snapshot can precede the first worker. Use
+    # stored rows only for preview unless their recorded ID is available.
+    with ZONE_CACHE_LOCK:
+        saved=[(src,entry[tf]) for src,entry in ZONE_CACHE.items() if src!=name and entry.get(tf)]
+    for src,rows in saved:
+        # Never combine two copies of the same formation from different segments.
+        existing=set(best)
+        for z in rows:
+            sym=z.get('symbol')
+            if sym not in existing and sym in wanted and z.get('instrumentKey')==wanted[sym]['isin']:
+                best.setdefault(sym,((False,0),[]))[1].append(z)
+    for (source,interval),other in ZONE_JOBS.items():
+        if interval!=tf or name==source or other.get('error') or not other.get('started'): continue
+        members=other.get('members',{})
+        seen=other.get('verifiedSymbols',set())
+        failed=set(other.get('missingSymbols',()))
+        stamp=other['started']
+        current=_zone_snapshot_fresh(tf,stamp)
+        matching={sym for sym in seen if sym in wanted and members.get(sym)==wanted[sym]['isin']}
+        if not matching: continue
+        groups=defaultdict(list)
+        for z in other.get('data',()):
+            if z['symbol'] in matching: groups[z['symbol']].append(z)
+        for sym in matching:
+            rows=groups[sym]
+            verified=current and sym not in failed and not any(z.get('historyStale') for z in rows)
+            rank=(verified,stamp)
+            if sym not in best or rank>best[sym][0]: best[sym]=(rank,rows)
+    preview=[]
+    for sym,((verified,stamp),rows) in best.items():
+        item=wanted[sym]
+        identity=(item['isin'],sym)
+        if verified and allow_reuse and (identity not in shared or shared[identity][0]<stamp):
+            shared[identity]=(stamp,rows)
+        preview.extend(dict(z,sector=item['sector'],historyStale=not verified) for z in rows)
+    return preview
+
+
+def _begin_zone_job(univ_key, tf, target_universe, force=False, shared=None):
     target_universe = zone_universe(target_universe)
     key = (univ_key, tf)
     with ZONE_JOBS_LOCK:
@@ -4338,39 +4431,87 @@ def _begin_zone_job(univ_key, tf, target_universe, force=False):
             if job.get('missing') and time.time()-job.get('finished',0)<ZONE_INCOMPLETE_RETRY: return False
             if job.get('error') and time.time()-job.get('finished',job['started'])<60: return False
             if not job.get('error') and _zone_result_fresh(tf,job['started'],job.get('missing',0)): return False
+        # If only a subset failed, reuse this job's verified results until
+        # the next close. Manual Rescan still checks every instrument.
+        if (not force and job and not job.get('error') and job.get('missingSymbols')
+                and _zone_snapshot_fresh(tf,job['started'])
+                and job.get('snapshotKey')==_zone_store_key(univ_key,tf)):
+            if shared is None: shared={}
+            by_symbol=defaultdict(list)
+            for z in job.get('data',[]):
+                if not z.get('historyStale'): by_symbol[z['symbol']].append(z)
+            missing_set=set(job['missingSymbols'])
+            for item in target_universe:
+                symbol=item['symbol']
+                if symbol not in missing_set and symbol in job.get('verifiedSymbols',()):
+                    shared.setdefault((item['isin'],symbol),(job['started'],by_symbol[symbol]))
+        if shared is None: shared={}
+        preview=_segment_preview(univ_key,tf,target_universe,shared,not force)
+        # Reuse complete matches first, then process uncached symbols.
+        target_universe.sort(key=lambda x: (x['isin'],x['symbol']) not in shared)
         quotes = QUOTE_CACHE.get(univ_key, {})
         live_quotes = {x['symbol']: x['ltp'] for x in quotes.get('data', [])} if time.time()-quotes.get('last_updated',0)<90 else {}
-        ZONE_JOBS[key] = {'started': time.time(), 'completed': 0, 'total': len(target_universe), 'done': False, 'data': [], 'error': None, 'verifiedSymbols': set()}
-        threading.Thread(target=_zone_scan_background, args=(key,tf,list(target_universe),live_quotes), daemon=True).start()
+        ZONE_JOBS[key] = {'started':time.time(),'snapshotKey':_zone_store_key(univ_key,tf),
+                          'members':{x['symbol']:x['isin'] for x in target_universe},
+                          'preview':preview,'completed':0,'total':len(target_universe),
+                          'done':False,'data':[],'error':None,'verifiedSymbols':set()}
+        threading.Thread(target=_zone_scan_background, args=(key,tf,list(target_universe),live_quotes,shared), daemon=True).start()
         return True
 
+def _precompute_sweep():
+    # One bounded worker pool, no fan-out of 35 simultaneous scans. A daily
+    # check includes longer periods even when their latest close hasn't moved.
+    segments={}
+    for universe in PRECOMPUTE_UNIVERSES:
+        if PRECOMPUTE_STOP.is_set(): return
+        try:
+            name,items=get_active_universe_list(universe)
+            if items: segments[name]=items
+        except Exception:
+            app.logger.exception('Zone universe unavailable: %s',universe)
+    now_ist=datetime.now(_ZONE_IST)
+    intraday_first=zs.session(now_ist.date()) and (9,15)<=(now_ist.hour,now_ist.minute)<(15,32)
+    order=(PRECOMPUTE_TIMEFRAMES if intraday_first else
+           ('day','week','month','quarter','halfyear','15minute','125minute'))
+    for tf in order:
+        shared={}
+        for name,items in segments.items():
+            if PRECOMPUTE_STOP.is_set(): return
+            with ZONE_CACHE_LOCK:
+                entry=ZONE_CACHE.get(name,{})
+                stamp=entry.get('last_updated',{}).get(tf,0)
+                missing=entry.get('missing',{}).get(tf,0)
+            if not stamp:
+                rows,updated,count=_stored_zone_snapshot(name,tf)
+                if rows is not None:
+                    with ZONE_CACHE_LOCK:
+                        entry=ZONE_CACHE.setdefault(name,{'last_updated':{}})
+                        if tf not in entry:
+                            entry[tf]=rows
+                            entry['last_updated'][tf]=_zone_epoch(updated)
+                            entry.setdefault('missing',{})[tf]=count
+                        stamp=entry['last_updated'][tf]
+                        missing=entry.get('missing',{}).get(tf,0)
+            now=time.time()
+            daily_due=(tf in _ZONE_LONG_TFS and stamp and
+                       zs.expected(datetime.fromtimestamp(stamp,_ZONE_IST),'day') !=
+                       zs.expected(datetime.fromtimestamp(now,_ZONE_IST),'day'))
+            if not daily_due and _zone_result_fresh(tf,stamp,missing,now): continue
+            _begin_zone_job(name,tf,items,force=bool(daily_due),shared=shared)
+            while not PRECOMPUTE_STOP.wait(0.5):
+                with ZONE_JOBS_LOCK:
+                    job=ZONE_JOBS.get((name,tf))
+                    if not job or job.get('done'): break
+
+
 def _precompute_loop():
-    # Complete all five TF scans once, then refresh in the background.
-    # A cached snapshot remains visible while refresh is underway.
     while not PRECOMPUTE_STOP.is_set():
-        for universe in PRECOMPUTE_UNIVERSES:
-            try:
-                univ_key, items = get_active_universe_list(universe)
-            except Exception as exc:
-                print('Precompute universe:', str(exc)[:120]); continue
-            if not items: continue
-            for tf in PRECOMPUTE_TIMEFRAMES:
-                if PRECOMPUTE_STOP.is_set(): return
-                with ZONE_CACHE_LOCK:
-                    entry=ZONE_CACHE.get(univ_key,{})
-                    stamp=entry.get('last_updated',{}).get(tf,0)
-                    missing=entry.get('missing',{}).get(tf,0)
-                if not stamp:
-                    _,updated,missing=_stored_zone_snapshot(univ_key,tf)
-                    stamp=_zone_epoch(updated)
-                if _zone_result_fresh(tf,stamp,missing): continue
-                _begin_zone_job(univ_key, tf, items)
-                key = (univ_key, tf)
-                while not PRECOMPUTE_STOP.wait(1.0):
-                    with ZONE_JOBS_LOCK:
-                        job = ZONE_JOBS.get(key)
-                        if not job or job.get('done'): break
-        PRECOMPUTE_STOP.wait(max(300, PRECOMPUTE_REFRESH_SECONDS))
+        try:
+            _precompute_sweep()
+        except Exception:
+            app.logger.exception('Zone precompute sweep interrupted')
+        PRECOMPUTE_STOP.wait(max(60,PRECOMPUTE_REFRESH_SECONDS))
+
 
 def start_zone_precompute():
     global PRECOMPUTE_THREAD
@@ -4378,30 +4519,28 @@ def start_zone_precompute():
     PRECOMPUTE_THREAD = threading.Thread(target=_precompute_loop, name='sfp-zone-precompute', daemon=True)
     PRECOMPUTE_THREAD.start()
 
+def _zone_confirmation(value,tf):
+    try: return zs.confirmation(value,tf)
+    except (ValueError,TypeError,KeyError,OverflowError): return str(value or '')[:10]
+
+
 def _zone_confirm_date(value,tf):
-    try:
-        d=pd.Timestamp(value).date()
-        if tf=='week': return (d+timedelta(days=4-d.weekday())).isoformat()
-        months={'month':1,'quarter':3,'halfyear':6,'year':12}.get(tf)
-        if months:
-            end_month=((d.month-1)//months+1)*months
-            d=date(d.year,end_month,calendar.monthrange(d.year,end_month)[1])
-            while d.weekday()>=5: d-=timedelta(days=1)
-        return d.isoformat()
-    except Exception: return str(value or '')[:10]
+    return _zone_confirmation(value,tf)[:10]
 
 
-def _sfp_zone_history_verified(instrument,tf):
+def _sfp_zone_history_verified(instrument,tf,candles):
     if tf in ('15minute','125minute'):
         unit=15 if tf=='15minute' else 5
         key=f'{instrument}:zone-intraday:{unit}'
         with CANDLE_CACHE_LOCK:
-            return bool(CANDLE_CACHE.metadata(key).get('verified'))
-    raw='month' if tf in ('quarter','halfyear','year') else tf
+            verified=bool(CANDLE_CACHE.metadata(key).get('verified'))
+        # A complete final five-minute source bar alone does not prove the
+        # assembled 125-minute candle actually exists.
+        expected=zs.last_intraday_start(datetime.now(_ZONE_IST),tf)
+        return verified and any(zs.local(c[0])==expected for c in reversed(candles or []))
     with CANDLE_CACHE_LOCK:
-        key=f'{instrument}_{raw}_4y_v1'
-        entry=CANDLE_CACHE.get(key,{}) if raw=='day' else CANDLE_CACHE.metadata(key)
-        return bool(entry.get('ts')) and (raw!='day' or _sfp_history_has_latest_daily(entry.get('candles',[])))
+        meta=CANDLE_CACHE.metadata(f'{instrument}_{tf}_4y_v1')
+    return _zone_snapshot_fresh(tf,meta.get('ts',0)) and _zone_has_period(candles,tf)
 
 
 # Shared across all timeframes and universes. Submit a small rolling window
@@ -4409,7 +4548,13 @@ def _sfp_zone_history_verified(instrument,tf):
 _ZONE_WORKERS = max(1, int(os.getenv('SFP_ZONE_WORKERS', '1')))
 _ZONE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=_ZONE_WORKERS, thread_name_prefix='zone')
 
-def _zone_window(worker, items):
+# Reserve one foreground lane for the most recently viewed segment. It
+# shares the same history semaphore and backoff as background work.
+_ZONE_FOCUS=(None,0)
+_ZONE_VIEW_POOL=concurrent.futures.ThreadPoolExecutor(max_workers=1,thread_name_prefix='zone-view')
+
+
+def _zone_window(worker, items, key=None):
     items = iter(items)
     pending = {}
     while True:
@@ -4417,14 +4562,16 @@ def _zone_window(worker, items):
             item = next(items, None)
             if item is None:
                 break
-            pending[_ZONE_POOL.submit(worker, item)] = item
+            focus,until=_ZONE_FOCUS
+            pool=_ZONE_VIEW_POOL if focus==key and time.monotonic()<until else _ZONE_POOL
+            pending[pool.submit(worker, item)] = item
         if not pending:
             break
         done, _ = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
         for future in done:
             yield future, pending.pop(future)
 
-def _zone_scan_background(key, tf, target_universe, live_quotes):
+def _zone_scan_background(key, tf, target_universe, live_quotes, shared=None):
     started = time.time()
     app.logger.warning('Zone scan started %s: %s instruments pid=%s instance=%s', key, len(target_universe),os.getpid(),os.getenv('RENDER_INSTANCE_ID','local'))
     results = []
@@ -4435,15 +4582,22 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
     snapshot_key=_zone_store_key(univ_key,tf)
     def worker(item):
         try:
+            # Share verified results only inside this timeframe sweep. Rebind
+            # universe-specific sector/price metadata and never cross a close.
+            identity=(item['isin'],item['symbol'])
+            if shared is not None and identity in shared:
+                scanned, rows=shared[identity]
+                if _zone_snapshot_fresh(tf,scanned):
+                    return [dict(z,sector=item['sector'],ltp=live_quotes.get(item['symbol'],z['ltp'])) for z in rows],True
             candles = fetch_historical_candles(item["isin"], tf)
-            verified = _sfp_zone_history_verified(item['isin'],tf)
+            verified = _sfp_zone_history_verified(item['isin'],tf,candles)
             if candles is None or (not candles and not verified): return None,False
             if len(candles)<2: return [],verified
             ltp = live_quotes.get(item["symbol"], max(candles, key=lambda c: str(c[0]))[4] if candles else 0)
             zones = scan_four_institutional_zones(candles, ltp, item["symbol"], tf, apply_cmp_filter=False)
             ema_context = zone_ema20(candles, tf)
             return [{
-            "symbol": item["symbol"], "sector": item["sector"], "ltp": ltp,
+            "symbol": item["symbol"], "instrumentKey":item['isin'], "sector": item["sector"], "ltp": ltp,
             "zonePriceSource": "quote_at_scan" if item["symbol"] in live_quotes else "historical_close",
             "pattern": z["pattern"], "continuationPattern": z.get("continuationPattern"), "bias": z["bias"], "proximal": z["proximal"], "distal": z["distal"],
             "entry": z["entry"], "stopLoss": z["stopLoss"], "risk": z["risk"], "riskPct": z["riskPct"],
@@ -4467,10 +4621,14 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
 
     try:
         # Controlled concurrency to reduce Upstox throttling. Publish partial results.
-        for future, item in _zone_window(worker, target_universe):
+        for future, item in _zone_window(worker, target_universe, key):
             found = []
             try:
                 found,verified = future.result()
+                if shared is not None and verified:
+                    identity=(item['isin'],item['symbol'])
+                    if identity not in shared or not _zone_snapshot_fresh(tf,shared[identity][0]):
+                        shared[identity]=(started,found)
                 if not verified:
                     missing_history += 1
                     failed_symbols.add(item['symbol'])
@@ -4480,10 +4638,15 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
                 missing_history+=1
                 failed_symbols.add(item['symbol'])
                 print('Zone worker error:', str(exc)[:180])
+            reason=''
+            if item['symbol'] in failed_symbols and tf in _ZONE_LONG_TFS:
+                info=CANDLE_CACHE.metadata(f"{item['isin']}_{tf}_4y_v1")
+                reason=info.get('feed_issue')
             with ZONE_JOBS_LOCK:
                 job = ZONE_JOBS.get(key)
                 if job:
                     job['completed'] += 1
+                    if isinstance(reason,str) and reason: job['feedIssue']=reason
                     job['missing'] = missing_history
                     job['missingSymbols'] = sorted(failed_symbols)
                     if job['completed'] == 1 or job['completed'] % 25 == 0:
@@ -4500,6 +4663,11 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
         if not old and failed_symbols:
             old,_,_=_stored_zone_snapshot(univ_key,tf)
             old=old or []
+        if failed_symbols:
+            with ZONE_JOBS_LOCK:
+                preview=ZONE_JOBS.get(key,{}).get('preview',[])
+            known={z['symbol'] for z in old}
+            old=list(old)+[z for z in preview if z['symbol'] not in known]
         results.extend(dict(z,historyStale=True) for z in old if z.get('symbol') in failed_symbols and z.get('symbol') not in stale_symbols_with_rows)
         # Sort once at completion, after all stock requests finish.
         def cmp_distance(zone):
@@ -4530,7 +4698,7 @@ def _zone_scan_background(key, tf, target_universe, live_quotes):
             entry.setdefault('missing',{})[tf]=missing_history
         with ZONE_JOBS_LOCK:
             if key in ZONE_JOBS:
-                ZONE_JOBS[key].update(data=results, done=True, finished=time.time(), completed=len(target_universe),missing=missing_history, missingSymbols=sorted(failed_symbols))
+                ZONE_JOBS[key].update(data=results, preview=[], done=True, finished=time.time(), completed=len(target_universe),missing=missing_history, missingSymbols=sorted(failed_symbols))
         print(f'Zone scan completed {univ_key}/{tf}: {len(results)} zones in {time.time()-started:.1f}s')
         _persist_zone_snapshot(univ_key,tf,snapshot_key,results,started,missing_history)
     except Exception as exc:
@@ -4575,9 +4743,9 @@ def zone_ema20(candles, tf):
     now = datetime.now(pytz.timezone('Asia/Kolkata'))
     rows = sorted({str(c[0]):c for c in candles if len(c)>=5}.values(), key=lambda c:str(c[0]))
     if tf.endswith('minute'): rows = completed_zone_intraday(rows,int(tf[:-6]))
-    elif tf == 'day' and (now.hour,now.minute)<(15,30): rows=[c for c in rows if pd.Timestamp(c[0]).date()<now.date()]
-    elif tf == 'week' and now.weekday()<5 and not (now.weekday()==4 and (now.hour,now.minute)>=(15,30)): rows=[c for c in rows if pd.Timestamp(c[0]).date()<now.date()-timedelta(days=now.weekday())]
-    elif tf == 'month': rows=[c for c in rows if (pd.Timestamp(c[0]).year,pd.Timestamp(c[0]).month)<(now.year,now.month)]
+    elif tf in _ZONE_LONG_TFS:
+        end=zs.expected(now,tf).isoformat()
+        rows=[c for c in rows if str(c[0])[:10]<=end]
     if len(rows)<20: return {'state':'Unavailable'}
     ema=float(pd.Series([float(c[4]) for c in rows]).ewm(span=20,adjust=False).mean().iloc[-1])
     o,h,l,c=map(float,rows[-1][1:5]); tol=ema*.002
@@ -4631,6 +4799,9 @@ def _zone_response_rows(rows, univ_key):
         if int(z.get('testCount', 0) or 0) > 1:
             continue
         item = dict(z)
+        if z.get('exitCandleDate') and z.get('timeframe'):
+            item['confirmedAt']=_zone_confirmation(z['exitCandleDate'],str(z['timeframe']).lower())
+            item['confirmedDate']=item['confirmedAt'][:10]
         try:
             live = float(prices.get(z.get('symbol')) or 0)
             cmp = live if math.isfinite(live) and live > 0 else float(z.get('ltp') or 0)
@@ -4653,6 +4824,7 @@ def _zone_response_rows(rows, univ_key):
 
 @app.route('/api/zone-screener', methods=['GET'])
 def zone_screener():
+    global _ZONE_FOCUS
     tf = request.args.get('tf', 'day').lower()
     if tf not in ('day','week','month','quarter','halfyear','year','5minute','15minute','125minute','30minute','60minute'):
         tf = 'day'
@@ -4662,6 +4834,8 @@ def zone_screener():
     target_universe = zone_universe(target_universe)
     key = (univ_key, tf)
     force_refresh = request.args.get('refresh') == '1'
+    if request.args.get('snapshot')!='1':
+        _ZONE_FOCUS=(key,time.monotonic()+30)
     with ZONE_CACHE_LOCK:
         cache = ZONE_CACHE.setdefault(univ_key, {'last_updated': {}})
         cached = cache.get(tf)
@@ -4701,12 +4875,18 @@ def zone_screener():
                                done=False,completed=completed,total=len(target_universe),
                                refreshing=True,stale=True,missing=missing,source='progress',
                                updatedAt=datetime.fromtimestamp(time.time()-age,timezone.utc).isoformat() if age<1e9 else None)
-            visible_rows=[dict(z,historyStale=True) for z in cached] if stale else cached
+            # A retry for missing instruments does not invalidate other verified rows.
+            expired=not _zone_snapshot_fresh(tf,time.time()-age)
+            visible_rows=[dict(z,historyStale=True) for z in cached] if expired else cached
             if refreshing:
                 verified=job.get('verifiedSymbols',set())
-                visible_rows=list(job.get('data',[]))+[dict(z,historyStale=True) for z in cached if z.get('symbol') not in verified]
+                pending=[z for z in visible_rows if z.get('symbol') not in verified]
+                cached_symbols={z['symbol'] for z in pending}
+                pending.extend(z for z in job.get('preview',[]) if z['symbol'] not in verified and z['symbol'] not in cached_symbols)
+                visible_rows=list(job.get('data',[]))+pending
         return jsonify(status='success', data=_zone_response_rows(visible_rows, univ_key),
                        scan=str(job['started']) if refreshing else None, done=not refreshing, completed=completed, total=len(target_universe), source='memory',
+                       feedIssue=job.get('feedIssue') if job else None,
                        stale=stale or refreshing, refreshing=refreshing, message=error, missing=job.get('missing',missing) if job else missing, missingSymbols=job.get('missingSymbols',[]) if job else [],
                        updatedAt=datetime.fromtimestamp(time.time()-age, timezone.utc).isoformat() if age < 1e9 else None)
     if request.args.get('snapshot') == '1':
@@ -4716,16 +4896,29 @@ def zone_screener():
         job = ZONE_JOBS.get(key)
         if job:
             token = str(job['started'])
+            if not job['done'] and job.get('preview'):
+                # Replacement, not append. A verified zero-zone result also
+                # removes any older preview for that stock.
+                visible=list(job['data'])+[r for r in job['preview'] if r['symbol'] not in job['verifiedSymbols']]
+                progress=dict(scan=token,offset=0,append=False,done=False,
+                              completed=job['completed'],total=job['total'],source='preview',
+                              missing=job.get('missing',0),missingSymbols=job.get('missingSymbols',[]),
+                              stale=any(r.get('historyStale') for r in visible))
+            else:
+                visible=None
             offset = request.args.get('offset',0,type=int)
             if job['done'] or request.args.get('scan') != token or not 0 <= offset <= len(job['data']):
                 offset = 0
-            rows = job['data'][offset:]
-            progress = dict(scan=token,offset=len(job['data']),append=bool(offset),
-                            done=job['done'],completed=job['completed'],total=job['total'],
-                            message=job.get('error'),missing=job.get('missing',0),
-                            missingSymbols=job.get('missingSymbols',[]),source='scan')
+            if visible is None:
+                rows = job['data'][offset:]
+                progress = dict(scan=token,offset=len(job['data']),append=bool(offset),
+                                done=job['done'],completed=job['completed'],total=job['total'],
+                                message=job.get('error'),missing=job.get('missing',0),
+                                missingSymbols=job.get('missingSymbols',[]),source='scan')
+            else:
+                rows=visible
     if job:
-        return jsonify(status='success', data=_zone_response_rows(rows,univ_key), **progress)
+        return jsonify(status='success', data=_zone_response_rows(rows,univ_key),feedIssue=job.get('feedIssue'), **progress)
     return jsonify(status='error', data=[], done=True, message='Scan could not start'), 503
 
 @app.route('/api/zone-debug', methods=['GET'])
@@ -5025,6 +5218,51 @@ def zone_regression():
         note='Reference prices used only to test matches; never to generate zones.'
     )
 
+@app.route('/api/zone-recent')
+def zone_recent():
+    # This overview reads memory only. Opening a cell uses the regular scanner.
+    now=datetime.now(_ZONE_IST)
+    today=now.date().isoformat()
+    week=(now.date()-timedelta(days=6)).isoformat()
+    month=(now.date()-timedelta(days=29)).isoformat()
+    summary={}
+    for name in ZONE_SEGMENTS:
+        cells=summary[name]={}
+        for tf in PRECOMPUTE_TIMEFRAMES:
+            with ZONE_CACHE_LOCK:
+                entry=ZONE_CACHE.get(name,{})
+                rows=entry.get(tf)
+                stamp=entry.get('last_updated',{}).get(tf,0)
+                missing=entry.get('missing',{}).get(tf,0)
+            with ZONE_JOBS_LOCK:
+                job=ZONE_JOBS.get((name,tf))
+                scanning=bool(job and not job['done'])
+                total=job.get('total',0) if job else 0
+                completed=job.get('completed',0) if job else 0
+                if scanning:
+                    previous=rows if rows and _zone_snapshot_fresh(tf,stamp,now.timestamp()) else []
+                    known=job.get('verifiedSymbols',set())
+                    rows=list(job['data'])+[z for z in previous if z.get('symbol') not in known]
+                    stamp=job['started']
+                    missing=job.get('missing',0)
+            if rows is None:
+                cells[tf]=None
+                continue
+            dates=[z.get('confirmedDate','') or '' for z in rows
+                   if not z.get('historyStale') and int(z.get('testCount') or 0)<=1]
+            dates=[d for d in dates if d and d<=today]
+            latest=max(dates,default=None)
+            cells[tf]=dict(today=dates.count(today),week=sum(d>=week for d in dates),
+                           month=sum(d>=month for d in dates),latest=latest,
+                           latestCount=dates.count(latest),scanning=scanning,missing=missing,
+                           checked=completed,total=total,
+                           unavailable=bool(not scanning and missing and not dates and
+                                            (not total or missing>=total)),
+                           stale=not _zone_snapshot_fresh(tf,stamp,now.timestamp()))
+    return jsonify(summary=summary,day=today,scheduled=list(PRECOMPUTE_UNIVERSES)
+                   if PRECOMPUTE_THREAD and PRECOMPUTE_THREAD.is_alive() else [])
+
+
 @app.route('/api/zone-cache-status', methods=['GET'])
 def zone_cache_status():
     # Used by local testing to confirm each timeframe is precomputed.
@@ -5045,7 +5283,15 @@ def zone_cache_status():
         with ZONE_JOBS_LOCK:
             job = ZONE_JOBS.get((universe, tf))
             progress = {'completed':job['completed'], 'total':job['total'], 'running':not job['done']} if job else None
-        output[tf] = {'ready':rows is not None, 'zones':len(rows) if rows is not None else 0,
+        # Preserve 'ready' for older clients. It only means a snapshot exists.
+        current=rows is not None and _zone_snapshot_fresh(tf,_zone_epoch(updated))
+        running=bool(progress and progress['running'])
+        fresh=bool(current and not missing and not running and not (job and job.get('error')))
+        state=('scanning' if running else 'error' if job and job.get('error') else
+               'pending' if rows is None else 'saved' if not current else
+               'partial' if missing else 'current')
+        output[tf] = {'ready':rows is not None, 'fresh':fresh, 'state':state,
+                      'zones':len(rows) if rows is not None else 0,
                       'updatedAt':updated.isoformat() if updated else None, 'scan':progress, 'missing':missing}
     return jsonify(status='success', universe=universe, timeframes=output)
 
@@ -5461,7 +5707,7 @@ def oi_status():
 # Compress only large market payloads, never session pages or errors.
 @app.after_request
 def sfp_market_transfer(response):
-    if request.path not in ('/api/screener','/api/zone-screener','/api/mover-mini-charts','/api/index-price','/api/index-oi'):
+    if request.path not in ('/api/screener','/api/zone-screener','/api/zone-recent','/api/zone-chart','/api/mover-mini-charts','/api/index-price','/api/index-oi'):
         return response
     if response.status_code!=200 or not response.is_json or response.is_streamed or response.direct_passthrough:
         return response
@@ -6304,6 +6550,107 @@ def _mini_history_load(key, today):
             MINI_HISTORY_BUSY.discard(key)
             MINI_HISTORY_RETRY[key]=time.time()+30
 
+# Chart updates never write into the completed-candle cache or zone results.
+_CHART_TAIL_LOCKS = [threading.Lock() for _ in range(32)]
+
+
+def _chart_cached(key, ttl, load):
+    with _CHART_TAIL_LOCKS[hash(key) % len(_CHART_TAIL_LOCKS)]:
+        with CANDLE_CACHE_LOCK:
+            hit=CANDLE_CACHE.get(key)
+        if hit and time.time()-hit['ts'] < hit['ttl']:
+            return hit['candles']
+        rows=load()
+        CANDLE_CACHE.put(key,dict(candles=rows,ts=time.time(),ttl=ttl if rows else 12))
+        return rows
+
+
+def _chart_days(key,tf,now):
+    # Reuse scanned daily history where possible. A missing chart needs only
+    # this period, not another four-year history download.
+    day=now.date()
+    start=zs.first(day,tf)
+    end=zs.previous(day-timedelta(days=1))
+    if start>end: return []
+    ck=f'{key}_day_4y_v1'
+    with CANDLE_CACHE_LOCK:
+        cached=CANDLE_CACHE.get(ck,{})
+    rows=cached.get('candles')
+    saved_at=cached.get('ts',0)
+    if not rows:
+        rows,updated=_market_cache_read('candles',ck)
+        saved_at=_zone_epoch(updated)
+    # Yesterday's pre-close quote must not be mistaken for the official close.
+    verified_through=zs.expected(datetime.fromtimestamp(saved_at,_ZONE_IST),'day') if saved_at else date.min
+    selected=[r for r in (rows or []) if start.isoformat()<=str(r[0])[:10]<=min(end,verified_through).isoformat()]
+    if (selected and max(str(r[0])[:10] for r in selected)==end.isoformat()
+            and min(str(r[0])[:10] for r in selected)<=(start+timedelta(days=5)).isoformat()):
+        return selected
+    url=('https://api.upstox.com/v2/historical-candle/'+urllib.parse.quote(key,safe='')+
+         f'/day/{end}/{start}')
+    try:
+        with HISTORY_API_SLOTS:
+            r=HTTP_SESSION.get(url,headers={'Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},timeout=(3,6))
+        if r.ok:
+            data=r.json().get('data',{}).get('candles') or []
+            if data and isinstance(data,list): return data
+    except (requests.RequestException,ValueError,AttributeError):
+        pass
+    return []
+
+
+def _chart_tail(key,tf,now):
+    day=now.date()
+    current=day.isoformat()
+    active=zs.session(day) and (9,15)<=(now.hour,now.minute)<(15,30)
+    started=zs.session(day) and (now.hour,now.minute)>=(9,15)
+    intraday=tf in zs.INTRADAY
+    bars=[]
+    as_of=None
+    source='history'
+    if started and not intraday:
+        # Immutable copies only. Validate identity even for overlapping universes.
+        for cache in list(QUOTE_CACHE.values()):
+            for item in cache.get('data',[]):
+                q=item.get('dayQuote')
+                if item.get('_instrument')!=key or not q or q.get('time')!=current: continue
+                if not -30<=now.timestamp()-q['asOf']<90 or not active: continue
+                if not as_of or q['asOf']>as_of:
+                    bars=[{k:q[k] for k in ('time','open','high','low','close')}]
+                    as_of=q['asOf']
+                    source='quote'
+        if not active:
+            # After close prefer the final official daily candle.
+            with CANDLE_CACHE_LOCK:
+                entry=CANDLE_CACHE.get(f'{key}_day_4y_v1',{})
+            if entry.get('ts') and datetime.fromtimestamp(entry['ts'],_ZONE_IST)>=now.replace(hour=15,minute=32,second=0,microsecond=0):
+                for row in reversed(entry['candles']):
+                    if str(row[0])[:10]==current:
+                        bars=[zs.combine(current,[zs.prices(row)])]
+                        as_of=int(now.replace(hour=15,minute=30,second=0,microsecond=0).timestamp())
+                        break
+    if started and not bars:
+        minutes=_chart_cached(f'{key}:chart:{current}:minutes:{active}',12 if active else 90,
+                              lambda: _pb_candles(key,1))
+        bars,as_of=zs.minute_tail(minutes,tf,now)
+        source='minutes'
+    today=bars[-1] if bars and not intraday else None
+    if tf!='day' and not intraday:
+        daily=_chart_cached(f'{key}:chart:{current}:{tf}',900,lambda: _chart_days(key,tf,now))
+        period=zs.period_tail(daily,today,tf,now)
+        bars=[period] if period else []
+    recent=bool(as_of and -30 <= now.timestamp()-as_of < 125)
+    running=bool(active and bars and recent)
+    if intraday and running:
+        running=now.timestamp() < bars[-1]['time']+60*zs.INTRADAY[tf]
+    if not today and not intraday and started:
+        # No same-session data. Retain the last plotted bar rather than rolling
+        # an already-updated candle back to yesterday.
+        bars=[]
+    return dict(candles=bars,running=running,asOf=as_of,active=active,source=source,
+                session=current,today=today,periodStart=None if intraday else zs.first(day,tf).isoformat())
+
+
 @app.route('/api/zone-chart')
 def zone_chart():
     tf = request.args.get('tf', 'day')
@@ -6314,6 +6661,12 @@ def zone_chart():
     key = next((x['isin'] for x in list(universe)+MARKET_INDICES if x['symbol'].upper()==symbol), None)
     key = key or next((_sector_instrument(k) for k in SECTOR_ZONE_KEYS if k.upper()==symbol),None)
     if not key: return jsonify(error='Instrument mapping unavailable'), 404
+    if request.args.get('tail')=='1':
+        try:
+            return jsonify(**_chart_tail(key,tf,datetime.now(_ZONE_IST)))
+        except (TypeError,ValueError,KeyError,IndexError,OverflowError,AttributeError):
+            app.logger.warning('Zone chart tail unavailable for %s',symbol)
+            return jsonify(error='Chart update unavailable'),503
     # The chart can display the same local candles as the scan without
     # waiting behind another symbol's history refresh.
     saved = False
@@ -6330,25 +6683,33 @@ def zone_chart():
             stamp=_zone_epoch(updated)
         if cached:
             history=aggregate_candles(cached,tf) if source!=tf else cached
-            saved=not _zone_snapshot_fresh(source,stamp)
-            if tf=='day' and saved and (datetime.now(_ZONE_IST).hour*60+datetime.now(_ZONE_IST).minute)>=932:
-                # Request the final daily bar after the session, keeping saved history on failure.
+            saved=not (_zone_snapshot_fresh(source,stamp) and _zone_has_period(history,tf))
+            if saved:
+                # Recheck the latest completed period and keep saved history on failure.
                 try:
                     updated_rows=fetch_historical_candles(key,tf)
-                    if updated_rows and _sfp_history_has_latest_daily(updated_rows):
+                    if updated_rows and _sfp_zone_history_verified(key,tf,updated_rows):
                         history,saved=updated_rows,False
                 except Exception:
                     app.logger.warning('Daily chart refresh unavailable for %s',symbol)
     if not history:
         history=fetch_historical_candles(key,tf)
-        saved=False
+        saved=not _sfp_zone_history_verified(key,tf,history)
+    now=datetime.now(_ZONE_IST)
+    end=zs.expected(now,tf) if tf in _ZONE_LONG_TFS else None
     rows = {}
     for c in history or []:
         try:
             stamp = pd.Timestamp(c[0])
             stamp = stamp.tz_localize('Asia/Kolkata') if stamp.tzinfo is None else stamp.tz_convert('Asia/Kolkata')
             t = int(stamp.timestamp()) if tf.endswith('minute') else stamp.date().isoformat()
-            o,h,l,cl = map(float,c[1:5])
+            if tf in _ZONE_LONG_TFS:
+                if stamp.date()>now.date(): continue
+                if saved and zs.first(stamp.date(),tf)==zs.first(now.date(),tf): continue
+                if zs.first(stamp.date(),tf)==zs.first(now.date(),tf) and stamp.date()>end:
+                    # Omit the provider's cached partial. The chart tail supplies it.
+                    continue
+            o,h,l,cl = zs.prices(c)
             if not all(float("-inf") < v < float("inf") and v>0 for v in (o,h,l,cl)): continue
             rows[t] = dict(time=t,open=o,high=h,low=l,close=cl)
         except (ValueError, TypeError, IndexError, OverflowError): continue
@@ -7654,6 +8015,124 @@ if os.getenv('INDEX_OI_BACKGROUND','1')=='1':
 
 if os.getenv('SFP_PRECOMPUTE', '0') == '1' and __name__ != '__main__':
     start_zone_precompute()
+
+# Paper-only V1 integration. One process; state intentionally session-only.
+from paper_algo import plan as _paper_plan, clear_path as _paper_clear
+_PAPER_LOCK=threading.RLock()
+_PAPER={'running':False,'position':None,'pending':[],'history':[],'day':'','entered':0,'gross':0.,'capital':100000,'risk':250,'dailyLoss':500,'maxTrades':3,'score':85,'message':'Stopped'}
+_PAPER_THREAD=None
+
+def _paper_fresh(q,now):
+    try: return 0<=now.timestamp()-q['dayQuote']['asOf']<=60 and float(q['ltp'])>0
+    except (KeyError,TypeError,ValueError): return False
+
+def _paper_indices(now):
+    keys=[x['isin'] for x in MARKET_INDICES[:3]]
+    r=HTTP_SESSION.get('https://api.upstox.com/v2/market-quote/quotes',headers={'Authorization':'Bearer '+UPSTOX_ACCESS_TOKEN},params={'instrument_key':','.join(keys)},timeout=8); r.raise_for_status()
+    signs=[]
+    for key in keys:
+        q=next((v for k,v in r.json().get('data',{}).items() if k in (key,key.replace('|',':')) or v.get('instrument_token')==key),{})
+        bar=_zone_today_quote(q,now)
+        if not bar or not 0<=now.timestamp()-bar['asOf']<=60: return 0
+        change=float(q.get('net_change',0)); signs.append(1 if change>0 and bar['close']>bar['open'] else -1 if change<0 and bar['close']<bar['open'] else 0)
+    return signs[0] if len(set(signs))==1 else 0
+
+def _paper_candidate(item,q,market,sector,d,now,settings):
+    bar=q['dayQuote']; p=float(q['ltp'])
+    if abs(bar['open']-(bar['low'] if d==1 else bar['high']))>bar['open']*.0005: return None
+    row,_=_ms_stock(item,q,market,sector,now)
+    if not row or row['direction']!=('Bullish' if d==1 else 'Bearish') or row['score']<settings['score'] or (row['volumeRatio'] or 0)<1.2: return None
+    trade=_paper_plan(p,row['structure'],row['direction'],settings['capital'],min(settings['risk'],settings['dailyLoss']+min(0,settings['gross'])))
+    if not trade: return None
+    for tf in ('day','week','month','quarter','halfyear','125minute','15minute'):
+        candles=fetch_historical_candles(item['isin'],tf)
+        if not candles or not _sfp_zone_history_verified(item['isin'],tf,candles): return None
+        if tf=='day':
+            ema=zone_ema20(candles,tf).get('value')
+            if not ema or d*(p-ema)<=0 or d*(bar['close']-bar['open'])<=0: return None
+        zones=scan_four_institutional_zones(candles,p,item['symbol'],tf,apply_cmp_filter=False)
+        if not _paper_clear(p,trade['target'],row['direction'],zones): return None
+        if tf=='day':
+            prev=[c for c in candles if zs.local(c[0]).date()<now.date()]
+            if not prev: return None
+            last=max(prev,key=lambda c:zs.local(c[0])); level=float(last[2 if d==1 else 3])
+            if 0<=d*(level-p)<=d*(trade['target']-p): return None
+    return dict(trade,symbol=item['symbol'],score=row['score'],trigger=p,ltp=p,unrealized=0,entryTime=now.isoformat())
+
+def _paper_loop():
+    while True:
+        try:
+            now=datetime.now(PULLBACK_IST); clock=now.hour*60+now.minute
+            with _PAPER_LOCK: s=dict(_PAPER)
+            if not s['running'] and not s['position']: return
+            quotes=fetch_live_upstox_quotes('FO'); now=datetime.now(PULLBACK_IST); clock=now.hour*60+now.minute
+            qmap={q['symbol']:q for q in quotes if _paper_fresh(q,now)} if isinstance(quotes,list) else {}
+            if s['position']:
+                p=dict(s['position']); q=qmap.get(p['symbol']); d=1 if p['direction']=='Bullish' else -1
+                with _PAPER_LOCK:
+                    if not q: _PAPER['message']='Open simulation: fresh quote unavailable; exit pending'
+                    else:
+                        ltp=float(q['ltp']); pnl=(ltp-p['entry'])*d*p['quantity']; p.update(ltp=ltp,unrealized=pnl)
+                        reason='Emergency stop' if not _PAPER['running'] else 'Square off' if clock>=915 or str(now.date())!=s['day'] else 'Stop loss' if d*(ltp-p['stop'])<=0 else 'Target' if d*(ltp-p['target'])>=0 else None
+                        if reason:
+                            _PAPER['history'].append(dict(p,exit=ltp,pnl=pnl,reason=reason,exitTime=now.isoformat())); _PAPER['gross']+=pnl; _PAPER['position']=None
+                        else: _PAPER['position']=p
+            elif not zs.session(now.date()) or not 600<=clock<885 or s['entered']>=s['maxTrades'] or s['gross']<=-s['dailyLoss'] or s['gross']>=2000 or s['day']!=str(now.date()):
+                with _PAPER_LOCK: _PAPER.update(running=False,message='Session or risk limit reached; stopped')
+            else:
+                universe=list(GLOBAL_MARKET_UNIVERSE); d=_paper_indices(now)
+                vals=[float(q['pricePct']) for q in qmap.values()]; market=sum(vals)/len(vals) if vals else 0
+                candidates=[]
+                if d and len(qmap)>=.8*len(universe) and vals and d*market>0 and sum(d*v>0 for v in vals)/len(vals)>=.6:
+                    groups=defaultdict(list)
+                    for q in qmap.values(): groups[q['sector']].append(float(q['pricePct']))
+                    for item in universe:
+                        with _PAPER_LOCK:
+                            if not _PAPER['running']: break
+                            _PAPER['message']='Validating '+item['symbol']
+                        q=qmap.get(item['symbol']); sec=groups[item['sector']]
+                        if not q or len(sec)<3 or item['sector']=='Unclassified' or sum(d*v>0 for v in sec)/len(sec)<.6: continue
+                        sector=sum(sec)/len(sec)
+                        if d*sector<=0 or d*float(q['pricePct'])<=0: continue
+                        try: candidate=_paper_candidate(item,q,market,sector,d,now,s)
+                        except Exception: candidate=None
+                        if candidate: candidates.append(candidate)
+                candidates.sort(key=lambda x:-x['score'])
+                with _PAPER_LOCK: _PAPER['pending']=candidates[:5]; _PAPER['message']='No verified entry' if not candidates else 'Revalidating best setup'
+                # Never enter from an expired scan. Next cycle can retry.
+                if candidates and time.time()-now.timestamp()<=30:
+                    best=candidates[0]; fresh=datetime.now(PULLBACK_IST)
+                    with _PAPER_LOCK:
+                        if _PAPER['running'] and _paper_fresh(qmap[best['symbol']],fresh) and fresh.hour*60+fresh.minute<885:
+                            _PAPER.update(position=best,entered=_PAPER['entered']+1,message='Paper position open',pending=[])
+        except Exception as exc:
+            with _PAPER_LOCK: _PAPER['message']='Feed or strategy unavailable: '+type(exc).__name__
+        time.sleep(5 if s.get('position') else 15)
+
+@app.route('/api/paper-auto',methods=['GET','POST'])
+def paper_auto():
+    global _PAPER_THREAD
+    if not is_admin(current_user()): return jsonify(message='Admin only'),403
+    with _PAPER_LOCK:
+        if request.method=='POST':
+            if request.headers.get('X-SFP-Paper')!='1' or not request.is_json: return jsonify(message='Invalid request'),400
+            data=request.get_json(silent=True) or {}; action=data.get('action')
+            if action=='stop': _PAPER.update(running=False,pending=[],message='Stopped; open position exits on next fresh quote')
+            elif action=='start':
+                if _PAPER['running'] or _PAPER['position'] or (_PAPER_THREAD and _PAPER_THREAD.is_alive()): return jsonify(message='Worker already active or stopping'),409
+                now=datetime.now(PULLBACK_IST); day=str(now.date())
+                if not zs.session(now.date()) or not 600<=now.hour*60+now.minute<885: return jsonify(message='Start during 10:00–14:45 IST trading session'),400
+                try:
+                    cfg={k:float(data[k]) for k in ('capital','risk','dailyLoss','maxTrades','score')}
+                    if not all(math.isfinite(v) for v in cfg.values()) or not (1000<=cfg['capital']<=100000 and 1<=cfg['risk']<=cfg['capital']*.0025 and cfg['risk']<=cfg['dailyLoss']<=cfg['capital']*.005 and cfg['maxTrades'] in (1,2,3) and 85<=cfg['score']<=100): raise ValueError()
+                except (ValueError,TypeError,KeyError): return jsonify(message='Invalid conservative paper risk settings'),400
+                if _PAPER['day']==day and _PAPER['entered']: return jsonify(message='Already traded today; restart locked'),409
+                if _PAPER['day']!=day: _PAPER.update(day=day,entered=0,gross=0.)
+                _PAPER.update(cfg,running=True,message='Starting paper scan',pending=[])
+                _PAPER_THREAD=threading.Thread(target=_paper_loop,daemon=True); _PAPER_THREAD.start()
+            else: return jsonify(message='Unknown action'),400
+        return jsonify(**_PAPER)
+
 
 if __name__ == "__main__":
     start_smart_orb_background_thread()
